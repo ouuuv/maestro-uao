@@ -214,6 +214,8 @@ class Client:
                     self._i += 1
             if attempt < self.retries:
                 time.sleep(min(2.0, 0.1 * (2 ** attempt)))
+        if isinstance(last, HTTPError):
+            raise last
         raise ConnectionError(f"control plane unreachable: {type(last).__name__}: {last}")
 
     def get(self, path: str, **kw: Any) -> Any:

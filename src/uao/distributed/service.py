@@ -21,7 +21,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import audit
+from . import audit, limits
 from .auth import AuthError, Principal, require, scope_tenant
 from .db import Cursor, Database, dumps, loads
 from .partitions import FencedError, PartitionLeases
@@ -59,6 +59,7 @@ class Config:
     retry_base_s: float = 0.2
     retry_max_s: float = 30.0
     allow_private_webhooks: bool = False
+    outbox_backoff_s: float = 0.5
 
 
 class Service:
@@ -71,7 +72,7 @@ class Service:
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
                                           "reconciliations": 0, "scheduler_passes": 0, "fenced_rejections": 0,
-                                          "backpressure_rejections": 0}
+                                          "backpressure_rejections": 0, "budget_rejections": 0}
 
     # ------------------------------------------------------------------ helpers
     def part_of(self, workflow_id: str) -> int:
@@ -100,7 +101,8 @@ class Service:
     # ------------------------------------------------------------------ tenants / tokens
     def set_quotas(self, p: Principal, tenant: str, quotas: dict) -> dict:
         require(p, "tenant.write")
-        allowed = {"max_running_tasks", "max_queued_tasks", "max_workflows_per_minute", "max_cost_per_day"}
+        allowed = {"max_running_tasks", "max_queued_tasks", "max_workflows_per_minute", "max_cost_per_day",
+                   "max_running_per_capability"}
         bad = set(quotas) - allowed
         if bad:
             raise ApiError(400, "invalid_quota", f"unknown quota keys {sorted(bad)}")
@@ -144,8 +146,11 @@ class Service:
             node_id = "node_" + uuid.uuid4().hex[:16]
             node_token = new_token("uaon")
             # Labels from the enrollment token are authoritative; self-reported labels cannot widen trust/pool/site.
-            labels = dict(body.get("labels") or {})
-            labels.update(loads(e["labels"], {}))
+            # Self-reported labels are informational only (kept under "reported"), never used for placement.
+            labels = dict(loads(e["labels"], {}))
+            reported = {str(k): str(v)[:200] for k, v in dict(body.get("labels") or {}).items()}
+            if reported:
+                labels["reported"] = reported
             labels["pool"] = e["pool"]
             labels["trust"] = e["trust"]
             caps = sorted(set(map(str, body.get("capabilities") or [])))
@@ -242,6 +247,12 @@ class Service:
             if site is not None:
                 require(p, "workflow.submit", tenant, site=site)
         _check_acyclic(tasks)
+        for t in tasks:
+            # Inline secrets are rejected (not silently redacted): handlers would otherwise run with corrupted
+            # input. Callers pass references (keys ending in "_ref") resolved by the worker's secret provider.
+            if redact(t.get("input")) != t.get("input"):
+                raise ApiError(422, "inline_secret_rejected",
+                               f"task {t['name']} input contains a secret; pass a *_ref secret reference instead")
         request_key = spec.get("request_key")
         now = time.time()
         wid = "wf_" + uuid.uuid4().hex
@@ -259,6 +270,13 @@ class Service:
             if queued + len(tasks) > int(q["max_queued_tasks"]):
                 self.metrics["backpressure_rejections"] += 1
                 raise ApiError(429, "backpressure", f"tenant queue full ({queued}/{q['max_queued_tasks']})")
+            cost = sum(float(t.get("cost") or 0) for t in tasks)
+            if cost:
+                try:
+                    limits.charge(c, tenant, "cost", cost, q.get("max_cost_per_day"))
+                except limits.LimitExceeded as e:
+                    self.metrics["budget_rejections"] += 1
+                    raise ApiError(429, "budget_exceeded", str(e))
             minute = c.execute("SELECT COUNT(*) FROM workflows WHERE tenant_id=? AND created_at>=?",
                                (tenant, now - 60)).scalar() or 0
             if minute >= int(q["max_workflows_per_minute"]):
@@ -409,9 +427,16 @@ class Service:
                 if ten not in running_by_tenant:
                     running_by_tenant[ten] = c.execute(
                         "SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND status='RUNNING'", (ten,)).scalar() or 0
-                if running_by_tenant[ten] >= int(self._quotas(c, ten)["max_running_tasks"]):
+                tq = self._quotas(c, ten)
+                if running_by_tenant[ten] >= int(tq["max_running_tasks"]):
                     continue
                 t = c.execute("SELECT * FROM tasks WHERE task_id=?", (cand["task_id"],)).one()
+                cap_limit = (tq.get("max_running_per_capability") or {}).get(t["capability"])
+                if cap_limit is not None:
+                    cap_running = c.execute("SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND capability=? AND"
+                                            " status='RUNNING'", (ten, t["capability"])).scalar() or 0
+                    if cap_running >= int(cap_limit):
+                        continue
                 lease_until = now + float(t["timeout_s"]) + self.cfg.lease_grace
                 ok = c.execute("UPDATE tasks SET status='RUNNING', lease_owner=?, lease_epoch=lease_epoch+1,"
                                " lease_until=?, attempts=attempts+1, updated_at=?, version=version+1"
@@ -466,6 +491,7 @@ class Service:
         return {"ok": True}
 
     def complete(self, p: Principal, task_id: str, epoch: int, output: Any) -> dict:
+        output = redact(output)  # defence in depth: handler output never persists secrets
         if len(dumps(output)) > MAX_PAYLOAD_BYTES:
             raise ApiError(413, "payload_too_large", "output too large")
         now = time.time()

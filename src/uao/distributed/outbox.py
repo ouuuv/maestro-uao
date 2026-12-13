@@ -198,8 +198,9 @@ class Inbox:
 
 
 def verify_signature(secret: bytes, body: bytes, headers: dict[str, str], *, tolerance_s: float = 300) -> bool:
-    ts = headers.get("X-UAO-Timestamp") or headers.get("x-uao-timestamp") or ""
-    sig = headers.get("X-UAO-Signature") or headers.get("x-uao-signature") or ""
+    h = {k.lower(): v for k, v in headers.items()}
+    ts = h.get("x-uao-timestamp", "")
+    sig = h.get("x-uao-signature", "")
     try:
         if abs(time.time() - int(ts)) > tolerance_s:
             return False

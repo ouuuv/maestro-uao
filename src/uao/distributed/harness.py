@@ -57,7 +57,7 @@ class LocalCluster:
                  relay_poster: Any = None):
         self.dsn, self.workdir = dsn, workdir
         self.cfg = config or Config(partitions=4, partition_ttl=2.0, node_ttl=4.0, retry_base_s=0.05,
-                                    allow_private_webhooks=True)
+                                    allow_private_webhooks=True, outbox_backoff_s=0.02)
         self.admin_token = bootstrap_admin(Database(dsn), partitions=self.cfg.partitions)
         self.cps = [ControlPlane(Database(dsn), member_id=f"cp-{i}", config=self.cfg, tick_s=0.05,
                                  relay_poster=relay_poster).start() for i in range(replicas)]

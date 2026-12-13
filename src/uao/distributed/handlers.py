@@ -103,9 +103,23 @@ def _sink_path() -> str:
     return p
 
 
+def _sink_retry(fn: Callable[[], Any]) -> Any:
+    for i in range(50):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or i == 49:
+                raise HandlerError(f"effect target unavailable: {e}", category="transient")
+            time.sleep(0.05)
+
+
 def effect_idempotent(ctx: TaskContext) -> Any:
     """External effect protected by the idempotency key: duplicates are absorbed by the target system."""
     ctx.sleep(float(ctx.input.get("delay_s", 0)))
+    return _sink_retry(lambda: _effect_idem(ctx))
+
+
+def _effect_idem(ctx: TaskContext) -> Any:
     c = _sink(_sink_path())
     try:
         c.execute("INSERT OR IGNORE INTO effects(idem_key, task, node, at) VALUES (?,?,?,?)",
@@ -118,6 +132,10 @@ def effect_idempotent(ctx: TaskContext) -> Any:
 def effect_raw(ctx: TaskContext) -> Any:
     """External effect WITHOUT dedupe (non-idempotent): used to show why such tasks need reconciliation."""
     ctx.sleep(float(ctx.input.get("delay_s", 0)))
+    return _sink_retry(lambda: _effect_raw(ctx))
+
+
+def _effect_raw(ctx: TaskContext) -> Any:
     c = _sink(_sink_path())
     try:
         c.execute("INSERT INTO effects(idem_key, task, node, at) VALUES (NULL,?,?,?)",
@@ -194,7 +212,7 @@ def sandbox(ctx: TaskContext) -> Any:
     cmd = sandbox_command(argv)
     try:
         p = subprocess.run(cmd, input=(ctx.input.get("stdin") or "").encode(), capture_output=True, timeout=timeout,
-                           env={"PATH": "/usr/bin:/bin"}, preexec_fn=limits if not cmd[0].endswith("bwrap") else None)
+                           env={"PATH": "/usr/bin:/bin"}, preexec_fn=limits)  # rlimits are inherited by the sandboxed child
     except subprocess.TimeoutExpired:
         raise HandlerError("sandboxed process timed out", category="timeout", retryable=False)
     return {"exit_code": p.returncode, "stdout": p.stdout[-65536:].decode(errors="replace"),

@@ -10,7 +10,7 @@ from ..adapters.base import redact as _redact_text
 
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|authorization|credential|private[_-]?key)",
                          re.I)
-_TOKEN_SHAPES = re.compile(r"\b(uao[nt]_[A-Za-z0-9_\-]{16,}|sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]+)")
+_TOKEN_SHAPES = re.compile(r"\b(uao[nte]_[A-Za-z0-9_\-]{16,}|sk-[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]+)")
 
 
 def redact_text(text: str) -> str:

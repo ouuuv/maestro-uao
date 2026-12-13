@@ -12,7 +12,7 @@ A report rejected with 409 means the lease was reassigned; the result is
 discarded locally (the new holder's result is authoritative).
 
     python -m uao.distributed.worker --cp http://127.0.0.1:8700 --enroll-token-file tok \
-        --state-dir /var/lib/uao-worker --capabilities echo,sleep --labels site=riyadh-1
+        --state-dir /var/lib/uao-worker --capabilities echo,sleep --labels rack=r12  # informational; site comes from the enrollment token
 """
 from __future__ import annotations
 
