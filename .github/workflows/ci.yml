@@ -59,7 +59,7 @@ jobs:
       - run: pip install -e .[dev,postgres]
       - shell: bash  # -eo pipefail: a failing pytest fails the step despite tee
         run: mkdir -p ci-evidence && pytest -q tests/distributed tests/security -rs | tee ci-evidence/pytest.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: distributed-postgres-evidence
