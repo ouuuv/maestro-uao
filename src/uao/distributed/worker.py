@@ -1,0 +1,346 @@
+"""Worker node runtime (B-6.B, ADR-0009).
+
+A worker is a separate process (possibly on another host or site). It enrolls
+with a one-time enrollment token, receives a node identity, heartbeats its
+resources, long-polls for leased tasks, renews leases while executing, and
+reports results fenced by ``lease_epoch``.
+
+Partition tolerance: results are written to a local SQLite buffer *before* they
+are sent (store-and-forward). If the control plane is unreachable the worker
+keeps running its current tasks and forwards reports when connectivity returns.
+A report rejected with 409 means the lease was reassigned; the result is
+discarded locally (the new holder's result is authoritative).
+
+    python -m uao.distributed.worker --cp http://127.0.0.1:8700 --enroll-token-file tok \
+        --state-dir /var/lib/uao-worker --capabilities echo,sleep --labels rack=r12  # informational; site comes from the enrollment token
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import signal
+import sqlite3
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import __version__
+from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext
+from .http import Client, HTTPError
+from .tracing import Tracer, parse_traceparent
+
+log = logging.getLogger("uao.worker")
+
+
+@dataclass
+class WorkerConfig:
+    cp_urls: list[str]
+    state_dir: str
+    enrollment_token: str | None = None
+    capabilities: list[str] = field(default_factory=lambda: ["echo"])
+    labels: dict[str, str] = field(default_factory=dict)
+    max_concurrency: int = 2
+    version: str = __version__
+    heartbeat_s: float = 2.0
+    poll_wait_s: float = 2.0
+    forward_s: float = 0.5
+    ca: str | None = None
+    cert: str | None = None
+    key: str | None = None
+    handlers: dict[str, Callable[[TaskContext], Any]] = field(default_factory=dict)
+
+
+class Worker:
+    def __init__(self, cfg: WorkerConfig):
+        self.cfg = cfg
+        Path(cfg.state_dir).mkdir(parents=True, exist_ok=True)
+        self.handlers = {**BUILTIN_HANDLERS, **cfg.handlers}
+        unknown = [c for c in cfg.capabilities if c not in self.handlers]
+        if unknown:
+            raise ValueError(f"no handler for capabilities {unknown}")
+        self.buf_path = os.path.join(cfg.state_dir, "buffer.db")
+        self._init_buffer()
+        self.node_id, self.token = self._identity()
+        self.client = Client(cfg.cp_urls, self.token, ca=cfg.ca, cert=cfg.cert, key=cfg.key, timeout=10, retries=0)
+        self.tracer = Tracer(None, service=f"worker/{self.node_id}")
+        self.draining = threading.Event()
+        self.stopped = threading.Event()
+        self.crashed = threading.Event()
+        self.running: dict[str, TaskContext] = {}
+        self._lock = threading.Lock()
+        self.stats = {"executed": 0, "reported": 0, "stale_discarded": 0, "buffered_while_offline": 0,
+                      "cp_unreachable": 0}
+        self.cp_reachable = True
+
+    # ------------------------------------------------------------ identity & buffer
+    def _db(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.buf_path, timeout=30, isolation_level=None)
+        c.execute("PRAGMA journal_mode=WAL")
+        return c
+
+    def _init_buffer(self) -> None:
+        c = self._db()
+        c.execute("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, epoch INTEGER,"
+                  " kind TEXT, payload TEXT, created_at REAL, sent INTEGER DEFAULT 0, outcome TEXT)")
+        c.close()
+
+    def _identity(self) -> tuple[str, str]:
+        ident = Path(self.cfg.state_dir) / "identity.json"
+        if ident.exists():
+            d = json.loads(ident.read_text())
+            return d["node_id"], d["node_token"]
+        if not self.cfg.enrollment_token:
+            raise RuntimeError("no stored identity and no enrollment token")
+        cl = Client(self.cfg.cp_urls, None, ca=self.cfg.ca, cert=self.cfg.cert, key=self.cfg.key, retries=5)
+        resp = cl.post("/v1/nodes/enroll", {"enrollment_token": self.cfg.enrollment_token,
+                                            "labels": self.cfg.labels, "capabilities": self.cfg.capabilities,
+                                            "resources": _resources(0), "version": self.cfg.version,
+                                            "max_concurrency": self.cfg.max_concurrency})
+        fd = os.open(ident, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"node_id": resp["node_id"], "node_token": resp["node_token"]}, f)
+        return resp["node_id"], resp["node_token"]
+
+    # ------------------------------------------------------------ loops
+    def run(self) -> None:
+        threads = [threading.Thread(target=self._heartbeat_loop, daemon=True),
+                   threading.Thread(target=self._forward_loop, daemon=True)]
+        threads += [threading.Thread(target=self._exec_loop, daemon=True) for _ in range(self.cfg.max_concurrency)]
+        for t in threads:
+            t.start()
+        self.stopped.wait()
+
+    def start_background(self) -> "Worker":
+        threading.Thread(target=self.run, daemon=True).start()
+        return self
+
+    def drain_and_stop(self, timeout: float = 60) -> None:
+        self.draining.set()
+        end = time.time() + timeout
+        while time.time() < end and (self.running or self._pending()):
+            self._forward_once()
+            time.sleep(0.1)
+        try:
+            self.client.post("/v1/nodes/deregister")
+        except Exception:
+            pass  # CP unreachable at exit: the node is marked OFFLINE by heartbeat expiry instead
+        self.stopped.set()
+
+    def kill(self) -> None:
+        """Simulate an abrupt crash (in-process): stop renewing/reporting, abandon running tasks."""
+        self.crashed.set()
+        self.stopped.set()
+        self.draining.set()
+        with self._lock:
+            for ctx in self.running.values():
+                ctx.cancelled.set()
+
+    def _heartbeat_loop(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                r = self.client.post("/v1/nodes/heartbeat", {"resources": _resources(len(self.running))})
+                self.cp_reachable = True
+                if r.get("status") == "DRAINING":
+                    self.draining.set()
+                if r.get("status") == "DEREGISTERED":
+                    self.stopped.set()
+            except ConnectionError:
+                self.cp_reachable = False
+                self.stats["cp_unreachable"] += 1
+            except HTTPError as e:
+                if e.status == 401:
+                    log.error("node credentials rejected; stopping")
+                    self.stopped.set()
+            self.stopped.wait(self.cfg.heartbeat_s)
+
+    def _exec_loop(self) -> None:
+        while not self.stopped.is_set() and not self.draining.is_set():
+            try:
+                resp = self.client.post("/v1/nodes/lease", {"wait_s": self.cfg.poll_wait_s, "max_tasks": 1},
+                                        timeout=self.cfg.poll_wait_s + 10)
+                self.cp_reachable = True
+            except ConnectionError:
+                self.cp_reachable = False
+                self.stopped.wait(0.5)
+                continue
+            except HTTPError as e:
+                if e.status == 426:
+                    log.error("control plane requires a newer worker version; draining")
+                    self.draining.set()
+                self.stopped.wait(1.0)
+                continue
+            for task in resp.get("tasks", []):
+                self._execute(task)
+
+    def _execute(self, task: dict) -> None:
+        ctx = TaskContext(task, checkpoint_cb=self._checkpoint)
+        with self._lock:
+            self.running[task["task_id"]] = ctx
+        renew_stop = threading.Event()
+        renewer = threading.Thread(target=self._renew_loop, args=(ctx, renew_stop), daemon=True)
+        renewer.start()
+        parent = parse_traceparent(task.get("traceparent"))
+        kind, payload = "complete", None
+        try:
+            with self.tracer.span(f"task {task['capability']}", parent, tenant_id=task["tenant_id"],
+                                  task_id=task["task_id"], attempt=task["attempt"]):
+                out = self.handlers[task["capability"]](ctx)
+            payload = {"output": out}
+            if ctx.cancelled.is_set():
+                kind, payload = "fail", {"error": {"category": "canceled", "message": "canceled", "retryable": False}}
+        except HandlerError as e:
+            kind, payload = "fail", {"error": {"category": e.category, "message": str(e), "retryable": e.retryable}}
+        except Exception as e:  # handler bug -> permanent failure, message redacted by the CP
+            kind, payload = "fail", {"error": {"category": "permanent", "message": f"{type(e).__name__}: {e}",
+                                               "retryable": False}}
+        finally:
+            renew_stop.set()
+        if self.crashed.is_set():
+            return
+        if ctx.lease_lost.is_set():
+            self.stats["stale_discarded"] += 1
+        self._buffer(task["task_id"], task["lease_epoch"], kind, payload)
+        self.stats["executed"] += 1
+        with self._lock:
+            self.running.pop(task["task_id"], None)
+        self._forward_once()
+
+    def _renew_loop(self, ctx: TaskContext, stop: threading.Event) -> None:
+        interval = max(0.2, min(5.0, float(ctx.task["timeout_s"]) / 3))
+        while not stop.wait(interval):
+            if self.crashed.is_set():
+                return
+            try:
+                r = self.client.post(f"/v1/tasks/{ctx.task['task_id']}/renew", {"lease_epoch": ctx.task["lease_epoch"]})
+                if r.get("cancel_requested"):
+                    ctx.cancelled.set()
+            except HTTPError as e:
+                if e.status == 409:
+                    ctx.lease_lost.set()
+                    ctx.cancelled.set()
+                    return
+            except ConnectionError:
+                # partitioned: keep working; the report is buffered and forwarded later
+                pass
+
+    def _checkpoint(self, ctx: TaskContext, state: Any) -> None:
+        try:
+            self.client.post(f"/v1/tasks/{ctx.task['task_id']}/checkpoint",
+                             {"lease_epoch": ctx.task["lease_epoch"], "state": state})
+        except (ConnectionError, HTTPError):
+            pass  # checkpoint is advisory; the lease/epoch protocol still guarantees correctness
+
+    # ------------------------------------------------------------ store-and-forward
+    def _buffer(self, task_id: str, epoch: int, kind: str, payload: Any) -> None:
+        c = self._db()
+        c.execute("INSERT INTO reports(task_id, epoch, kind, payload, created_at) VALUES (?,?,?,?,?)",
+                  (task_id, epoch, kind, json.dumps(payload, default=str), time.time()))
+        c.close()
+        if not self.cp_reachable:
+            self.stats["buffered_while_offline"] += 1
+
+    def _pending(self) -> int:
+        c = self._db()
+        n = c.execute("SELECT COUNT(*) FROM reports WHERE sent=0").fetchone()[0]
+        c.close()
+        return n
+
+    def _forward_loop(self) -> None:
+        while not self.stopped.is_set():
+            self._forward_once()
+            self._flush_spans()
+            self.stopped.wait(self.cfg.forward_s)
+
+    def _forward_once(self) -> None:
+        if self.crashed.is_set():
+            return
+        c = self._db()
+        try:
+            rows = c.execute("SELECT id, task_id, epoch, kind, payload FROM reports WHERE sent=0 ORDER BY id LIMIT 100"
+                             ).fetchall()
+            for rid, task_id, epoch, kind, payload in rows:
+                body = {"lease_epoch": epoch, **json.loads(payload)}
+                try:
+                    self.client.post(f"/v1/tasks/{task_id}/{kind}", body)
+                    outcome = "accepted"
+                    self.stats["reported"] += 1
+                except HTTPError as e:
+                    if e.status in (409, 404):
+                        outcome = f"rejected:{e.code}"
+                        self.stats["stale_discarded"] += 1
+                    elif e.status == 503:
+                        return
+                    else:
+                        outcome = f"error:{e.status}:{e.code}"
+                except ConnectionError:
+                    self.cp_reachable = False
+                    return
+                c.execute("UPDATE reports SET sent=1, outcome=? WHERE id=?", (outcome, rid))
+                self.cp_reachable = True
+        finally:
+            c.close()
+
+    def _flush_spans(self) -> None:
+        spans = self.tracer.drain()
+        if not spans:
+            return
+        try:
+            self.client.post("/v1/spans", {"spans": spans})
+        except Exception:
+            pass  # spans are best-effort telemetry; never block task execution on tracing
+
+
+def _resources(running: int) -> dict:
+    res: dict[str, Any] = {"cpus": os.cpu_count(), "running": running, "pid": os.getpid()}
+    try:
+        res["load1"] = os.getloadavg()[0]
+    except OSError:
+        pass  # getloadavg unsupported on this platform: resource report is optional
+    try:
+        with open("/proc/meminfo") as f:
+            info = dict(line.split(":", 1) for line in f)
+        res["mem_available_kb"] = int(info["MemAvailable"].split()[0])
+    except Exception:
+        pass  # /proc/meminfo unavailable (non-Linux): resource report is optional
+    return res
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="uao worker")
+    ap.add_argument("--cp", required=True, help="comma separated control-plane URLs")
+    ap.add_argument("--state-dir", required=True)
+    ap.add_argument("--enroll-token-file")
+    ap.add_argument("--capabilities", default="echo")
+    ap.add_argument("--labels", default="", help="k=v,k=v (informational; pool/trust/site come from enrollment)")
+    ap.add_argument("--concurrency", type=int, default=2)
+    ap.add_argument("--version", default=__version__)
+    ap.add_argument("--heartbeat", type=float, default=2.0)
+    ap.add_argument("--poll-wait", type=float, default=2.0)
+    ap.add_argument("--ca")
+    ap.add_argument("--cert")
+    ap.add_argument("--key")
+    ap.add_argument("--ready-file")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=os.environ.get("UAO_LOG_LEVEL", "WARNING"))
+    labels = dict(kv.split("=", 1) for kv in a.labels.split(",") if "=" in kv)
+    tok = Path(a.enroll_token_file).read_text().strip() if a.enroll_token_file else None
+    w = Worker(WorkerConfig(cp_urls=a.cp.split(","), state_dir=a.state_dir, enrollment_token=tok,
+                            capabilities=[c for c in a.capabilities.split(",") if c], labels=labels,
+                            max_concurrency=a.concurrency, version=a.version, heartbeat_s=a.heartbeat,
+                            poll_wait_s=a.poll_wait, ca=a.ca, cert=a.cert, key=a.key))
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=w.drain_and_stop, daemon=True).start())
+    signal.signal(signal.SIGINT, lambda *_: w.kill())
+    if a.ready_file:
+        Path(a.ready_file).write_text(w.node_id)
+    print(json.dumps({"node_id": w.node_id, "version": a.version}), flush=True)
+    w.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

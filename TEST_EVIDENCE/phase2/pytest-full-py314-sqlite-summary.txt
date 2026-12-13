@@ -1,0 +1,4 @@
+SKIPPED [1] tests/distributed/test_db.py:61: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_faults.py:14: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_split_brain.py:31: multi-replica split-brain requires PostgreSQL (SQLite is single-writer)
+131 passed, 4 skipped in 71.97s (0:01:11)
