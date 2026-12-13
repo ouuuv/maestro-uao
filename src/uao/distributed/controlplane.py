@@ -355,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=os.environ.get("UAO_LOG_LEVEL", "WARNING"))
     db = Database(a.db)
+    if db.dialect == "sqlite":
+        log.warning("SQLite state store: development/single-replica only. A frozen replica holding the SQLite "
+                    "write lock stalls every replica; use PostgreSQL for distributed mode (ADR-0006).")
     if a.bootstrap_token_file:
         bootstrap_admin(db, a.bootstrap_token_file, partitions=a.partitions)
     tls = None

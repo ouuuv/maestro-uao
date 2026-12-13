@@ -13,6 +13,7 @@ use ``SELECT ... FOR UPDATE`` on the rows they fence on.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -77,9 +78,16 @@ class Cursor:
 
 
 class Database:
-    def __init__(self, dsn: str, *, connect_timeout: float = 5.0):
+    def __init__(self, dsn: str, *, connect_timeout: float = 5.0, idle_tx_timeout_ms: int | None = None,
+                 statement_timeout_ms: int | None = None):
         self.dsn = dsn
         self.connect_timeout = connect_timeout
+        # A frozen process (GC pause, SIGSTOP, VM freeze) that is inside a transaction keeps its row locks and
+        # would block lease takeover forever; the server aborts such sessions after this timeout (PostgreSQL).
+        self.idle_tx_timeout_ms = int(idle_tx_timeout_ms if idle_tx_timeout_ms is not None
+                                      else os.environ.get("UAO_PG_IDLE_TX_TIMEOUT_MS", 10_000))
+        self.statement_timeout_ms = int(statement_timeout_ms if statement_timeout_ms is not None
+                                        else os.environ.get("UAO_PG_STATEMENT_TIMEOUT_MS", 30_000))
         if dsn.startswith(("postgresql://", "postgres://")):
             self.dialect = "postgresql"
             try:
@@ -96,7 +104,9 @@ class Database:
         try:
             if self.dialect == "postgresql":
                 import psycopg
-                conn = psycopg.connect(self.dsn, autocommit=True, connect_timeout=int(self.connect_timeout))
+                conn = psycopg.connect(self.dsn, autocommit=True, connect_timeout=int(self.connect_timeout),
+                                       options=f"-c idle_in_transaction_session_timeout={self.idle_tx_timeout_ms}"
+                                               f" -c statement_timeout={self.statement_timeout_ms}")
                 return conn
             conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")

@@ -6,7 +6,11 @@ frozen replica resumes. Invariants checked on the durable decision log:
 
 * for every partition, the fencing epoch never decreases in commit order;
 * every epoch belongs to exactly one owner (no two replicas decided under one epoch);
-* all work completes and every external effect is applied exactly once.
+* all work completes and every external effect lands once at the idempotency-protected target
+  (dedupe by idempotency key; delivery itself is at-least-once, never claimed exactly-once).
+
+PostgreSQL only: SQLite is single-writer, so a frozen replica holding the write lock stalls
+every replica. That is why SQLite is restricted to development and single-replica use (ADR-0006).
 """
 import signal
 import sqlite3
@@ -20,7 +24,8 @@ from uao.distributed.harness import ProcCluster, fresh_database, wait_for
 
 from .conftest import PG
 
-pytestmark = pytest.mark.distributed
+pytestmark = [pytest.mark.distributed,
+              pytest.mark.skipif(not PG, reason="multi-replica split-brain requires PostgreSQL (SQLite is single-writer)")]
 
 
 def test_sigstop_owner_no_split_brain(tmp_path):

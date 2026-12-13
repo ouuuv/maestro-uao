@@ -56,3 +56,31 @@ def test_audit_tamper_detected_on_offline_copy(tmp_path):
     dst.close()
     v = audit.verify(Database(copy))
     assert v["ok"] is False and v["broken_at"] == 2
+
+
+def test_frozen_transaction_holder_is_aborted_and_locks_released(pg_dsn):
+    """A frozen replica inside a transaction must not block lease takeover forever (PostgreSQL)."""
+    import threading
+    import time as _t
+    from uao.distributed.migrations import migrate
+    migrate(Database(pg_dsn), partitions=2)
+    frozen = Database(pg_dsn, idle_tx_timeout_ms=800)
+    conn = frozen._conn()
+    cur = conn.cursor()
+    cur.execute("BEGIN")
+    cur.execute("SELECT * FROM cp_partitions WHERE part=0 FOR UPDATE")  # then the process "freezes"
+    other = Database(pg_dsn)
+    t0 = _t.time()
+    done = threading.Event()
+
+    def takeover():
+        with other.tx(lock=True) as c:
+            c.execute("UPDATE cp_partitions SET owner='cp-new', epoch=epoch+1 WHERE part=0")
+        done.set()
+
+    th = threading.Thread(target=takeover, daemon=True)
+    th.start()
+    assert done.wait(10), "takeover blocked by frozen lock holder"
+    waited = _t.time() - t0
+    assert 0.5 < waited < 5
+    assert other.query_one("SELECT owner FROM cp_partitions WHERE part=0")["owner"] == "cp-new"
