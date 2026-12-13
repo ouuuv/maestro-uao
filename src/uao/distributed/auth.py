@@ -31,8 +31,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "viewer": frozenset({"workflow.read", "task.read", "node.read", "cluster.read", "entity.read",
                          "knowledge.read", "approval.read", "plan.read", "human.read", "ot.read"}),
     "auditor": frozenset({"audit.read", "audit.verify", "workflow.read", "task.read", "approval.read"}),
-    "safety_officer": frozenset({"approval.read", "approval.decide", "ot.read", "ot.stop"}),
-    "facility_owner": frozenset({"approval.read", "approval.decide", "ot.read"}),
+    "safety_officer": frozenset({"approval.read", "approval.decide", "ot.read", "ot.stop", "workflow.read",
+                                 "task.read"}),
+    "facility_owner": frozenset({"approval.read", "approval.decide", "ot.read", "workflow.read", "task.read"}),
     "ot_operator": frozenset({"ot.read", "ot.request", "ot.stop"}),
     "worker": frozenset({"human.read", "human.act"}),
 }

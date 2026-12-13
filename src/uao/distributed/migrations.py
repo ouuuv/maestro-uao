@@ -123,8 +123,28 @@ CREATE TRIGGER audit_no_update BEFORE UPDATE OR DELETE ON audit FOR EACH ROW EXE
 """,
 }
 
+V2 = """
+CREATE TABLE IF NOT EXISTS task_policies (
+  task_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, approval TEXT, executor TEXT, created_at {TS});
+CREATE TABLE IF NOT EXISTS human_tasks (
+  htask_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE, workflow_id TEXT NOT NULL,
+  part INTEGER NOT NULL, title TEXT NOT NULL, spec TEXT NOT NULL, assignee TEXT, assignee_role TEXT, level INTEGER
+  NOT NULL DEFAULT 0, status TEXT NOT NULL, due_at {TS}, history TEXT NOT NULL DEFAULT '[]', output TEXT,
+  created_at {TS}, updated_at {TS}, version {BIG} NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_human_tasks_assignee ON human_tasks(tenant_id, assignee, status);
+CREATE INDEX IF NOT EXISTS ix_human_tasks_due ON human_tasks(part, status, due_at);
+CREATE TABLE IF NOT EXISTS entity_links (
+  tenant_id TEXT NOT NULL, src TEXT NOT NULL, rel TEXT NOT NULL, dst TEXT NOT NULL, created_at {TS},
+  created_by TEXT, PRIMARY KEY(tenant_id, src, rel, dst));
+CREATE INDEX IF NOT EXISTS ix_entity_links_dst ON entity_links(tenant_id, dst);
+CREATE TABLE IF NOT EXISTS plans (
+  plan_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL,
+  validation TEXT NOT NULL, created_by TEXT, created_at {TS}, workflow_id TEXT, plan_hash TEXT NOT NULL);
+"""
+
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "core distributed state", lambda d: V1.format(**_TYPES[d]) + AUDIT_GUARD[d]),
+    (2, "enterprise, human tasks, planning, task policies", lambda d: V2.format(**_TYPES[d])),
 ]
 
 
