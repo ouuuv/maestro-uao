@@ -21,7 +21,7 @@ from typing import Any
 
 from .. import __version__
 from . import audit, knowledge
-from .auth import AuthError, Principal, authenticate, create_api_token, require, scope_tenant
+from .auth import AuthError, Principal, authenticate, create_api_token, new_token_id, require, scope_tenant
 from .db import ConflictError, Database, DatabaseUnavailable, loads
 from .http import HTTPError, Raw, Request, Router, make_server, serve_in_thread
 from .migrations import migrate
@@ -221,8 +221,10 @@ class ControlPlane:
             # privilege escalation guard: a tenant admin cannot mint roles above its own scope
             if "platform_admin" in roles or not mine & {"tenant_admin"}:
                 raise AuthError(403, "privilege_escalation", "cannot grant these roles")
-        tok, tid = create_api_token(self.db, tenant_id=tenant, principal=str(b.get("principal") or "service"),
-                                    roles=roles, attrs=b.get("attrs"), ttl_s=b.get("ttl_s"))
+        tid = new_token_id()
+        tok = create_api_token(self.db, token_id=tid, tenant_id=tenant,
+                               principal=str(b.get("principal") or "service"), roles=roles, attrs=b.get("attrs"),
+                               ttl_s=b.get("ttl_s"))
         audit.record(self.db, actor=p.id, action="token.create", tenant_id=tenant, target=tid,
                      detail={"roles": roles, "principal": b.get("principal")})
         return 201, {"token": tok, "token_id": tid}
@@ -325,7 +327,8 @@ def bootstrap_admin(db: Database, token_file: str | None = None, *, partitions: 
     """Create a platform admin token; write it to ``token_file`` (mode 0600)."""
     migrate(db, partitions=partitions)
     existing = db.query_one("SELECT COUNT(*) AS n FROM api_tokens WHERE tenant_id='*' AND revoked=0")
-    tok, tid = create_api_token(db, tenant_id="*", principal="bootstrap-admin", roles=["platform_admin"])
+    tid = new_token_id()
+    tok = create_api_token(db, token_id=tid, tenant_id="*", principal="bootstrap-admin", roles=["platform_admin"])
     audit.record(db, actor="bootstrap", action="token.bootstrap", tenant_id="*", target=tid,
                  detail={"existing_admin_tokens": existing["n"]})
     if token_file:
