@@ -121,7 +121,7 @@ class Database:
             try:
                 conn.close()
             except Exception:
-                pass
+                pass  # connection already closed
 
     def close(self) -> None:
         self._drop_conn()
@@ -178,7 +178,7 @@ class Database:
                 try:
                     raw.execute("ROLLBACK")
                 except Exception:
-                    pass
+                    pass  # connection already broken; it is discarded by the caller
                 raise
 
     def query(self, sql: str, params: tuple | list = ()) -> list[dict]:

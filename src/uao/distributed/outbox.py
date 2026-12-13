@@ -69,7 +69,7 @@ class Relay:
             try:
                 n += self._relay_part(part, limit)
             except FencedError:
-                pass
+                pass  # partition lost mid-relay; the new owner relays it (fenced)
         return n
 
     def _relay_part(self, part: int, limit: int) -> int:

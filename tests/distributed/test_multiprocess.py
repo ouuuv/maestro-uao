@@ -1,5 +1,4 @@
 """Control-plane replicas and workers as separate OS processes (B-12.2, B-12.3, B-12.4)."""
-import os
 import signal
 import sqlite3
 import time

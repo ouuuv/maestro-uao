@@ -27,7 +27,7 @@ from .http import HTTPError, Raw, Request, Router, make_server, serve_in_thread
 from .migrations import migrate
 from .outbox import Relay, create_subscription, replay_dead_letter
 from .partitions import FencedError
-from .service import ApiError, Config, Service
+from .service import Config, Service
 from .tracing import Tracer, parse_traceparent
 
 log = logging.getLogger("uao.cp")
@@ -75,7 +75,7 @@ class ControlPlane:
         try:
             self.svc.leases.release_all()
         except Exception:
-            pass
+            pass  # best-effort on shutdown; leases expire by TTL anyway
 
     def _loop(self) -> None:
         last_lease = 0.0
@@ -96,7 +96,7 @@ class ControlPlane:
                 self.loop_errors += 1
                 time.sleep(0.5)
             except FencedError:
-                pass
+                pass  # lost a partition between tick and loop: the next tick re-acquires
             except Exception:  # pragma: no cover - logged, loop continues
                 self.loop_errors += 1
                 log.exception("control loop error")
@@ -305,7 +305,7 @@ class ControlPlane:
             for row in self.db.query("SELECT status, COUNT(*) AS n FROM nodes GROUP BY status"):
                 lines.append(f'uao_nodes{{status="{row["status"]}"}} {row["n"]}')
         except DatabaseUnavailable:
-            pass
+            pass  # metrics stay available without DB-backed gauges (fail-closed elsewhere)
         return Raw(("\n".join(lines) + "\n").encode(), "text/plain; version=0.0.4")
 
 
@@ -368,12 +368,12 @@ def main(argv: list[str] | None = None) -> int:
             from ..ui import UIExtension
             exts.append(UIExtension())
         except ImportError:
-            pass
+            pass  # UI extension not installed: optional
     try:
         from ..enterprise.api import EnterpriseExtension
         exts.append(EnterpriseExtension())
     except ImportError:
-        pass
+        pass  # enterprise extension not installed: optional
     cp = ControlPlane(db, member_id=a.member, config=cfg, host=a.host, port=a.port, tls=tls, extensions=exts).start()
     if a.ready_file:
         Path(a.ready_file).write_text(cp.url)

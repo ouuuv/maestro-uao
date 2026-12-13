@@ -132,7 +132,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 try:
                     self._send(status, payload)
                 except Exception:
-                    pass
+                    pass  # client already disconnected; nothing left to report
 
         def do_GET(self) -> None:
             self._handle("GET")

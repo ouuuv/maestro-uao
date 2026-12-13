@@ -1,6 +1,5 @@
 """Outbox -> webhook delivery, DLQ, replay, inbox dedupe, SSRF guard (B-6.C, B-12.7)."""
 import json
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

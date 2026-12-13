@@ -100,7 +100,7 @@ class PartitionLeases:
                     c.execute("UPDATE cp_partitions SET lease_until=0 WHERE part=? AND owner=? AND epoch=?",
                               (part, self.member_id, epoch))
             except Exception:
-                pass
+                pass  # best-effort early release; the lease still expires by TTL
         self.held.clear()
 
     def fence(self, c: Cursor, part: int, *, kind: str = "write", ref: str | None = None) -> int:

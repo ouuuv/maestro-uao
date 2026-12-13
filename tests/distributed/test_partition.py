@@ -1,5 +1,4 @@
 """Site network partition between worker and control plane: store-and-forward (B-12.5)."""
-import json
 import os
 import sqlite3
 import time

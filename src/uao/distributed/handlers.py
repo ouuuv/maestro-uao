@@ -111,6 +111,7 @@ def _sink_retry(fn: Callable[[], Any]) -> Any:
             if "locked" not in str(e) or i == 49:
                 raise HandlerError(f"effect target unavailable: {e}", category="transient")
             time.sleep(0.05)
+    raise HandlerError("effect target unavailable", category="transient")  # unreachable: loop raises on i == 49
 
 
 def effect_idempotent(ctx: TaskContext) -> Any:

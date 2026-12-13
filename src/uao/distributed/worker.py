@@ -32,7 +32,7 @@ from typing import Any, Callable
 from .. import __version__
 from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext
 from .http import Client, HTTPError
-from .tracing import SpanContext, Tracer, parse_traceparent
+from .tracing import Tracer, parse_traceparent
 
 log = logging.getLogger("uao.worker")
 
@@ -128,7 +128,7 @@ class Worker:
         try:
             self.client.post("/v1/nodes/deregister")
         except Exception:
-            pass
+            pass  # CP unreachable at exit: the node is marked OFFLINE by heartbeat expiry instead
         self.stopped.set()
 
     def kill(self) -> None:
@@ -233,7 +233,7 @@ class Worker:
             self.client.post(f"/v1/tasks/{ctx.task['task_id']}/checkpoint",
                              {"lease_epoch": ctx.task["lease_epoch"], "state": state})
         except (ConnectionError, HTTPError):
-            pass
+            pass  # checkpoint is advisory; the lease/epoch protocol still guarantees correctness
 
     # ------------------------------------------------------------ store-and-forward
     def _buffer(self, task_id: str, epoch: int, kind: str, payload: Any) -> None:
@@ -292,7 +292,7 @@ class Worker:
         try:
             self.client.post("/v1/spans", {"spans": spans})
         except Exception:
-            pass
+            pass  # spans are best-effort telemetry; never block task execution on tracing
 
 
 def _resources(running: int) -> dict:
@@ -300,13 +300,13 @@ def _resources(running: int) -> dict:
     try:
         res["load1"] = os.getloadavg()[0]
     except OSError:
-        pass
+        pass  # getloadavg unsupported on this platform: resource report is optional
     try:
         with open("/proc/meminfo") as f:
             info = dict(line.split(":", 1) for line in f)
         res["mem_available_kb"] = int(info["MemAvailable"].split()[0])
     except Exception:
-        pass
+        pass  # /proc/meminfo unavailable (non-Linux): resource report is optional
     return res
 
 

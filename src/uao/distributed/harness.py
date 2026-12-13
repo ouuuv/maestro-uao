@@ -103,7 +103,7 @@ class LocalCluster:
             try:
                 c.stop()
             except Exception:
-                pass
+                pass  # best-effort teardown in tests
 
 
 class ProcCluster:
@@ -123,12 +123,12 @@ class ProcCluster:
 
     def start_cp(self, name: str, extra: list[str] | None = None) -> str:
         ready = os.path.join(self.workdir, f"{name}.url")
-        log = open(os.path.join(self.workdir, f"{name}.log"), "ab")
-        p = subprocess.Popen([sys.executable, "-m", "uao.distributed.controlplane", "--db", self.dsn, "--port", "0",
-                              "--member", name, "--partitions", str(self.partitions),
-                              "--partition-ttl", str(self.partition_ttl), "--node-ttl", str(self.node_ttl),
-                              "--ready-file", ready, *(extra or [])],
-                             env=self.env, stdout=log, stderr=log)
+        with open(os.path.join(self.workdir, f"{name}.log"), "ab") as log:  # the child keeps its own fd
+            p = subprocess.Popen([sys.executable, "-m", "uao.distributed.controlplane", "--db", self.dsn, "--port",
+                                  "0", "--member", name, "--partitions", str(self.partitions),
+                                  "--partition-ttl", str(self.partition_ttl), "--node-ttl", str(self.node_ttl),
+                                  "--ready-file", ready, *(extra or [])],
+                                 env=self.env, stdout=log, stderr=log)
         self.procs[name] = p
         url = wait_for(lambda: Path(ready).exists() and Path(ready).read_text(), 30, msg=f"{name} ready")
         self.urls[name] = url
@@ -150,13 +150,14 @@ class ProcCluster:
         ready = os.path.join(self.workdir, f"{name}.node")
         if os.path.exists(ready):
             os.unlink(ready)
-        log = open(os.path.join(self.workdir, f"{name}.log"), "ab")
         args = [sys.executable, "-m", "uao.distributed.worker", "--cp", ",".join(cp_urls or self.urls.values()),
                 "--state-dir", state, "--enroll-token-file", tokf, "--capabilities", ",".join(capabilities),
                 "--concurrency", str(concurrency), "--heartbeat", "0.5", "--poll-wait", "0.5", "--ready-file", ready]
         if version:
             args += ["--version", version]
-        p = subprocess.Popen(args, env={**self.env, "UAO_NODE_LABEL": name, **(env or {})}, stdout=log, stderr=log)
+        with open(os.path.join(self.workdir, f"{name}.log"), "ab") as log:
+            p = subprocess.Popen(args, env={**self.env, "UAO_NODE_LABEL": name, **(env or {})}, stdout=log,
+                                 stderr=log)
         self.procs[name] = p
         return wait_for(lambda: Path(ready).exists() and Path(ready).read_text(), 30, msg=f"{name} enrolled")
 
@@ -181,7 +182,7 @@ class ProcCluster:
                     p.send_signal(signal.SIGKILL)
                     p.wait(10)
                 except Exception:
-                    pass
+                    pass  # process already gone
 
 
 class TCPProxy:
@@ -212,7 +213,7 @@ class TCPProxy:
                 try:
                     c.close()
                 except Exception:
-                    pass
+                    pass  # socket already closed
             self._conns.clear()
 
     def restore(self) -> None:
@@ -251,10 +252,10 @@ class TCPProxy:
                         raise OSError
                     (b if s is a else a).sendall(data)
         except Exception:
-            pass
+            pass  # connection torn down by cut()/close(): expected in partition tests
         finally:
             for s in (a, b):
                 try:
                     s.close()
                 except Exception:
-                    pass
+                    pass  # socket already closed
