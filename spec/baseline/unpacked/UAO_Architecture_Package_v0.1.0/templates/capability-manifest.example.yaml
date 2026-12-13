@@ -1,0 +1,42 @@
+# مثال توضيحي فقط. لا يحتوي بيانات اتصال حقيقية أو أسرار.
+manifest_version: "1.0"
+capability_id: "org.example.text-normalizer"
+name: "Text Normalizer"
+description: "Normalizes text according to a declared ruleset."
+kind: "tool"
+version: "2.3.1"
+publisher: "Example Organization"
+source:
+  type: "git"
+  repository: "https://example.invalid/normalizer.git"
+  revision: "<immutable-commit-sha>"
+protocol: "process-json-stdio"
+entrypoint:
+  command: ["/app/bin/normalizer"]
+operations:
+  - name: "normalize"
+    input_schema:
+      type: "object"
+      required: ["text"]
+      properties:
+        text: {type: "string", maxLength: 10000}
+    output_schema:
+      type: "object"
+      required: ["normalized_text"]
+      properties:
+        normalized_text: {type: "string"}
+    idempotent: true
+    timeout_seconds: 15
+permissions:
+  filesystem: ["read:/workspace/input"]
+  network: "deny"
+  secrets: []
+resource_limits:
+  cpu: "1"
+  memory_mb: 256
+  max_output_bytes: 1048576
+risk_class: "low"
+license: "Apache-2.0"
+owner: "team-integrations"
+provenance:
+  source_digest: "sha256:<computed-by-importer>"

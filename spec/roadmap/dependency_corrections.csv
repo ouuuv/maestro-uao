@@ -1,0 +1,4 @@
+correction_id,work_id,removed_hard_dependency,converted_to,reason,decided_in
+DC-001,UAO-P04-002,UAO-P08-005,soft_dependency,"دورة: P04-002 يعتمد على P08-005 و P08-005 يعتمد على P04-002. غلاف Process يُبنى أولاً بحدود rlimit أساسية، ثم يبني P08-005 عزل sandbox الأشد فوقه؛ تبقى العلاقة مرجعاً غير مانع.",ARCHITECTURE_DECISIONS/ADR-0005-roadmap-cycle-resolution.md
+DC-002,UAO-P04-009,UAO-P08-003,soft_dependency,"دورة: P04-009 يعتمد على P08-003 و P08-003 يعتمد على P04-009. الاستيراد إلى quarantine (دون تشغيل) شرط لفحص سلسلة التوريد؛ لا تفعيل لأي قدرة مستوردة قبل P08-003 عبر بوابة دورة الحياة.",ARCHITECTURE_DECISIONS/ADR-0005-roadmap-cycle-resolution.md
+DC-003,UAO-P11-009,UAO-P07-006,soft_dependency,"دورة: P07-006 يعتمد على P11-009 و P11-009 يعتمد على P07-006. مجموعة التقييم تُبنى مستقلة أولاً، وحلقة التغذية الراجعة تستهلكها؛ لذا يبقى P07-006 -> P11-009 صلباً.",ARCHITECTURE_DECISIONS/ADR-0005-roadmap-cycle-resolution.md

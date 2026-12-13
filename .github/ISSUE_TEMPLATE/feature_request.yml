@@ -1,0 +1,18 @@
+name: Feature request
+description: Propose new work (will be mapped to a Work ID)
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: {label: Problem / goal}
+    validations: {required: true}
+  - type: input
+    id: workid
+    attributes: {label: Related Work ID (if any), placeholder: "UAO-P06-005"}
+  - type: textarea
+    id: acceptance
+    attributes: {label: Proposed acceptance criteria}
+    validations: {required: true}
+  - type: textarea
+    id: duplicates
+    attributes: {label: Duplicate check, description: "Which existing roadmap items did you check?"}

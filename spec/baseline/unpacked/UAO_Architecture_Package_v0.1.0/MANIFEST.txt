@@ -1,0 +1,18 @@
+UAO Architecture Package v0.1.0
+
+Core documents (Markdown source + editable DOCX):
+- docs/01_ROADMAP.md | docx/01_ROADMAP.docx
+- docs/02_PRODUCT_CHARTER_REQUIREMENTS.md | docx/02_PRODUCT_CHARTER_REQUIREMENTS.docx
+- docs/03_REFERENCE_ARCHITECTURE.md | docx/03_REFERENCE_ARCHITECTURE.docx
+- docs/04_UNIVERSAL_INTEGRATION_SPEC.md | docx/04_UNIVERSAL_INTEGRATION_SPEC.docx
+- docs/05_GOVERNANCE_SECURITY_OPERATIONS.md | docx/05_GOVERNANCE_SECURITY_OPERATIONS.docx
+
+Supporting files:
+- README.md
+- ROADMAP.csv
+- REFERENCES.md
+- schemas/task-item.schema.json
+- schemas/capability-manifest.schema.json
+- templates/capability-manifest.example.yaml
+
+All roadmap work items are initially NOT_STARTED (0%). This is an architecture/documentation baseline, not an implemented or deployed software system.
