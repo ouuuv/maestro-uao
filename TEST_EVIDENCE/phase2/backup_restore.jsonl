@@ -1,4 +1,4 @@
-{"backend": "sqlite", "restore_target": "sqlite", "backup_duration_s": 0.0077, "restore_duration_s": 0.0098, "rto_to_first_new_workflow_s": 0.228, "rpo_window_s": 0.118, "workflows_lost_after_backup": 5, "rows": 341}
-{"backend": "sqlite", "restore_target": "postgresql", "backup_duration_s": 0.0079, "restore_duration_s": 0.0966, "rto_to_first_new_workflow_s": 0.393, "rpo_window_s": 0.118, "workflows_lost_after_backup": 5, "rows": 341}
-{"backend": "postgresql", "restore_target": "postgresql", "backup_duration_s": 0.0203, "restore_duration_s": 0.1315, "rto_to_first_new_workflow_s": 0.409, "rpo_window_s": 0.335, "workflows_lost_after_backup": 5, "rows": 341}
-{"backend": "postgresql", "restore_target": "sqlite", "backup_duration_s": 0.0218, "restore_duration_s": 0.0114, "rto_to_first_new_workflow_s": 0.269, "rpo_window_s": 0.339, "workflows_lost_after_backup": 5, "rows": 336}
+{"backend": "sqlite", "restore_target": "sqlite", "backup_duration_s": 0.0095, "restore_duration_s": 0.0138, "rto_to_first_new_workflow_s": 0.237, "rpo_window_s": 0.116, "workflows_lost_after_backup": 5, "rows": 340}
+{"backend": "sqlite", "restore_target": "postgresql", "backup_duration_s": 0.0102, "restore_duration_s": 0.1098, "rto_to_first_new_workflow_s": 0.453, "rpo_window_s": 0.122, "workflows_lost_after_backup": 5, "rows": 331}
+{"backend": "postgresql", "restore_target": "postgresql", "backup_duration_s": 0.028, "restore_duration_s": 0.0745, "rto_to_first_new_workflow_s": 0.351, "rpo_window_s": 0.346, "workflows_lost_after_backup": 5, "rows": 341}
+{"backend": "postgresql", "restore_target": "sqlite", "backup_duration_s": 0.0212, "restore_duration_s": 0.011, "rto_to_first_new_workflow_s": 0.236, "rpo_window_s": 0.329, "workflows_lost_after_backup": 5, "rows": 341}

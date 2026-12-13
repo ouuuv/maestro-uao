@@ -174,28 +174,4 @@ tests/test_orchestrator.py::test_virtual_agents_activate_on_demand_and_serialize
 tests/test_orchestrator.py::test_lazy_connector_pool_evicts PASSED       [ 99%]
 tests/test_orchestrator.py::test_query_selection_by_tags PASSED          [100%]
 
-=============================== warnings summary ===============================
-tests/test_connectors.py::test_mcp_stdio_connector_and_introspection
-  /tmp/agent_b_venv/lib/python3.12/site-packages/_pytest/unraisableexception.py:63: PytestUnraisableExceptionWarning: Exception ignored in: <function BaseSubprocessTransport.__del__ at 0x7f52d5215800>
-  
-  Traceback (most recent call last):
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/base_subprocess.py", line 126, in __del__
-      self.close()
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/base_subprocess.py", line 104, in close
-      proto.pipe.close()
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/unix_events.py", line 568, in close
-      self._close(None)
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/unix_events.py", line 592, in _close
-      self._loop.call_soon(self._call_connection_lost, exc)
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
-      self._check_closed()
-    File "/opt/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
-      raise RuntimeError('Event loop is closed')
-  RuntimeError: Event loop is closed
-  
-  Enable tracemalloc to get traceback where the object was allocated.
-  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
-    warnings.warn(pytest.PytestUnraisableExceptionWarning(msg))
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-================== 167 passed, 1 warning in 148.55s (0:02:28) ==================
+======================= 167 passed in 145.03s (0:02:25) ========================
