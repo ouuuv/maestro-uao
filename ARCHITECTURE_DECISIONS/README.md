@@ -1,0 +1,23 @@
+# سجل القرارات المعمارية (ADRs)
+
+القرارات 0001–0004 موجودة في `docs/adr/` منذ v0.1.0 وتبقى كما هي (لم تُنقل ولم تُعدّل). القرارات الجديدة تبدأ من 0005 هنا. لا يُحذف ADR؛ يُستبدل بـADR جديد يذكر `Supersedes`.
+
+| ADR | العنوان | الحالة |
+|---|---|---|
+| [0001](../docs/adr/0001-language-python-stdlib.md) | نواة Python بلا اعتماديات | PROPOSED (v0.1.0) — مُعدَّل جزئياً بـ0006 للطبقة الموزعة |
+| [0002](../docs/adr/0002-registry-at-scale.md) | سجل قدرات واسع | PROPOSED (v0.1.0) |
+| [0003](../docs/adr/0003-virtual-agents.md) | الوكلاء الافتراضيون | PROPOSED (v0.1.0) |
+| [0004](../docs/adr/0004-isolation.md) | عزل تنفيذ الأدوات | PROPOSED (v0.1.0) — مكمَّل بـ0014 |
+| [0005](ADR-0005-roadmap-cycle-resolution.md) | حل دورات تبعية خارطة الطريق | ACCEPTED (تنفيذي) |
+| [0006](ADR-0006-authoritative-state-store.md) | مخزن الحالة المرجعي | ACCEPTED (تنفيذي) |
+| [0007](ADR-0007-control-plane-coordination.md) | تنسيق نسخ Control Plane: أقسام وleases وfencing | ACCEPTED (تنفيذي) |
+| [0008](ADR-0008-messaging-outbox.md) | الرسائل: Outbox/Inbox داخل القاعدة | ACCEPTED (تنفيذي) |
+| [0009](ADR-0009-worker-protocol-identity.md) | بروتوكول العامل وهويته | ACCEPTED (تنفيذي) |
+| [0010](ADR-0010-ot-safety-boundary.md) | حدود أمان OT | ACCEPTED (إلزامي) |
+| [0011](ADR-0011-hybrid-planner.md) | المخطط الهجين | ACCEPTED (تنفيذي) |
+| [0012](ADR-0012-observability.md) | الرصد والتتبع | ACCEPTED (تنفيذي) |
+| [0013](ADR-0013-admin-ui.md) | واجهة الإدارة | ACCEPTED (تنفيذي) |
+| [0014](ADR-0014-untrusted-execution-isolation.md) | عزل التنفيذ غير الموثوق | ACCEPTED (تنفيذي) |
+| [0015](ADR-0015-enterprise-domain-model.md) | نموذج المجال المؤسسي والصناعي | ACCEPTED (تنفيذي) |
+
+«ACCEPTED (تنفيذي)» يعني أن الوكيل B اعتمده للتنفيذ ضمن صلاحياته؛ يبقى خاضعاً لمراجعة مالك المعمارية (UAO-P02-010) ويمكن استبداله بـADR لاحق.

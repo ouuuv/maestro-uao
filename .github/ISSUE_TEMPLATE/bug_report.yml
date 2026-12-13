@@ -1,0 +1,21 @@
+name: Bug report
+description: Report a reproducible defect (not a security issue)
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: {label: Version / commit, placeholder: "e.g. 0.2.0 or abc1234"}
+    validations: {required: true}
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [control-plane, worker, ot-gateway, planner, connectors, admin-ui, cli, docs, other]
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: Steps to reproduce, description: "Commands, config (with placeholders, no secrets), expected vs actual"}
+    validations: {required: true}
+  - type: textarea
+    id: logs
+    attributes: {label: Logs / evidence, description: "Redact tokens, hostnames and personal data", render: text}

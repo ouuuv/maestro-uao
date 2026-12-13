@@ -1,0 +1,3 @@
+spec/baseline/** -text -diff
+*.zip binary
+*.docx binary

@@ -1,0 +1,82 @@
+# commit: 66d4a2f259c2cf51a7ce09332fbf13d9f74957e7
+# date: 2026-12-13T08:54:21Z
+# python: Python 3.12.15
+# platform: Linux 6.1.155 x86_64, cpus=2, mem=7957MB
+# command: pytest -v
+============================= test session starts ==============================
+platform linux -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- /tmp/agent_b_venv/bin/python3.12
+rootdir: /home/user/agent_b/maestro-uao
+configfile: pyproject.toml
+testpaths: tests
+plugins: asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 66 items
+
+tests/test_api.py::test_api_end_to_end PASSED                            [  1%]
+tests/test_connectors.py::test_process_connector_sandbox PASSED          [  3%]
+tests/test_connectors.py::test_mcp_stdio_connector_and_introspection PASSED [  4%]
+tests/test_connectors.py::test_http_json_connector PASSED                [  6%]
+tests/test_connectors.py::test_ssrf_guard_blocks_private_by_default PASSED [  7%]
+tests/test_connectors.py::test_openai_compatible_model PASSED            [  9%]
+tests/test_connectors.py::test_missing_credential_is_authentication_error PASSED [ 10%]
+tests/test_connectors.py::test_a2a_connector PASSED                      [ 12%]
+tests/test_connectors.py::test_human_capability PASSED                   [ 13%]
+tests/test_connectors.py::test_import_pipeline_full_gates PASSED         [ 15%]
+tests/test_connectors.py::test_import_rejects_secrets PASSED             [ 16%]
+tests/test_connectors.py::test_import_without_manifest_reports_unverified PASSED [ 18%]
+tests/test_connectors.py::test_redaction PASSED                          [ 19%]
+tests/test_core.py::test_schema_validator PASSED                         [ 21%]
+tests/test_core.py::test_manifest_valid_and_lifecycle_ignored PASSED     [ 22%]
+tests/test_core.py::test_manifest_rejections[patch0-INVALID_INPUT] PASSED [ 24%]
+tests/test_core.py::test_manifest_rejections[patch1-INVALID_INPUT] PASSED [ 25%]
+tests/test_core.py::test_manifest_rejections[patch2-INVALID_INPUT] PASSED [ 27%]
+tests/test_core.py::test_manifest_rejections[patch3-SECURITY_BLOCK] PASSED [ 28%]
+tests/test_core.py::test_manifest_rejections[patch4-INVALID_INPUT] PASSED [ 30%]
+tests/test_core.py::test_package_example_manifest_validates PASSED       [ 31%]
+tests/test_core.py::test_registry_lifecycle_gates_and_versions PASSED    [ 33%]
+tests/test_core.py::test_registry_optimistic_concurrency PASSED          [ 34%]
+tests/test_core.py::test_registry_selection_ranks_by_health_and_filters PASSED [ 36%]
+tests/test_core.py::test_event_log_hash_chain_detects_tampering PASSED   [ 37%]
+tests/test_core.py::test_event_log_bounded_and_idempotent PASSED         [ 39%]
+tests/test_core.py::test_task_state_machine PASSED                       [ 40%]
+tests/test_core.py::test_plan_validation_and_cycles PASSED               [ 42%]
+tests/test_core.py::test_resolve_and_conditions PASSED                   [ 43%]
+tests/test_core.py::test_policy_layers_and_approvals PASSED              [ 45%]
+tests/test_core.py::test_policy_lower_layer_cannot_override_platform_deny PASSED [ 46%]
+tests/test_core.py::test_policy_tenant_grants PASSED                     [ 48%]
+tests/test_core.py::test_context_trust_order_and_protection PASSED       [ 50%]
+tests/test_core.py::test_memory_conflicts_recorded_not_overwritten PASSED [ 51%]
+tests/test_core.py::test_retry_policy_safety PASSED                      [ 53%]
+tests/test_core.py::test_circuit_breaker PASSED                          [ 54%]
+tests/test_core.py::test_token_bucket PASSED                             [ 56%]
+tests/test_core.py::test_idempotency_single_flight PASSED                [ 57%]
+tests/test_core.py::test_sqlite_store PASSED                             [ 59%]
+tests/test_orchestrator.py::test_invoke_function_and_envelope PASSED     [ 60%]
+tests/test_orchestrator.py::test_input_and_output_contracts PASSED       [ 62%]
+tests/test_orchestrator.py::test_inactive_and_unknown_capabilities_are_blocked PASSED [ 63%]
+tests/test_orchestrator.py::test_unknown_exceptions_are_classified_and_redacted PASSED [ 65%]
+tests/test_orchestrator.py::test_retry_transient_then_succeed PASSED     [ 66%]
+tests/test_orchestrator.py::test_non_idempotent_timeout_not_retried PASSED [ 68%]
+tests/test_orchestrator.py::test_fallback_to_next_candidate PASSED       [ 69%]
+tests/test_orchestrator.py::test_no_fallback_after_permanent_failure PASSED [ 71%]
+tests/test_orchestrator.py::test_idempotency_prevents_duplicate_side_effects PASSED [ 72%]
+tests/test_orchestrator.py::test_policy_deny_and_approval_flow PASSED    [ 74%]
+tests/test_orchestrator.py::test_disable_takes_effect_immediately PASSED [ 75%]
+tests/test_orchestrator.py::test_backpressure_bounds_queue PASSED        [ 77%]
+tests/test_orchestrator.py::test_per_capability_concurrency_limit PASSED [ 78%]
+tests/test_orchestrator.py::test_dag_workflow_with_fan_out PASSED        [ 80%]
+tests/test_orchestrator.py::test_parallel_branches_run_concurrently PASSED [ 81%]
+tests/test_orchestrator.py::test_failure_isolation_and_skip_propagation PASSED [ 83%]
+tests/test_orchestrator.py::test_conditional_branch PASSED               [ 84%]
+tests/test_orchestrator.py::test_workflow_waits_for_approval PASSED      [ 86%]
+tests/test_orchestrator.py::test_workflow_approval_denied PASSED         [ 87%]
+tests/test_orchestrator.py::test_cancel_and_deadline PASSED              [ 89%]
+tests/test_orchestrator.py::test_checkpoint_and_resume_without_redoing_work PASSED [ 90%]
+tests/test_orchestrator.py::test_submit_is_idempotent PASSED             [ 92%]
+tests/test_orchestrator.py::test_plan_from_planner_agent_is_validated PASSED [ 93%]
+tests/test_orchestrator.py::test_events_cover_full_trace PASSED          [ 95%]
+tests/test_orchestrator.py::test_virtual_agents_activate_on_demand_and_serialize PASSED [ 96%]
+tests/test_orchestrator.py::test_lazy_connector_pool_evicts PASSED       [ 98%]
+tests/test_orchestrator.py::test_query_selection_by_tags PASSED          [100%]
+
+============================== 66 passed in 2.30s ==============================
