@@ -25,7 +25,7 @@ from .migrations import current_version, migrate
 TABLES = ["tenants", "api_tokens", "enrollment_tokens", "nodes", "cp_members", "cp_partitions", "cp_decisions",
           "workflows", "tasks", "attempts", "effects", "outbox", "deliveries", "inbox", "dead_letters",
           "subscriptions", "audit", "audit_head", "approvals", "spans", "checkpoints", "knowledge", "artifacts",
-          "entities", "usage"]
+          "entities", "usage", "task_policies", "human_tasks", "entity_links", "plans"]
 SERIAL = {"cp_decisions": "id", "attempts": "id", "outbox": "id", "dead_letters": "id", "audit": "seq",
           "checkpoints": "id"}
 
@@ -84,7 +84,9 @@ def restore_backup(db: Database, in_dir: str) -> dict:
         c.execute("DELETE FROM cp_partitions")
     counts = {}
     for table in TABLES:
-        meta = manifest["tables"][table]
+        meta = manifest["tables"].get(table)
+        if meta is None:  # backup taken before this table existed (older schema): nothing to restore
+            continue
         path = os.path.join(in_dir, f"{table}.jsonl.gz")
         h = hashlib.sha256()
         rows = []

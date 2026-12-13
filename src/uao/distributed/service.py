@@ -19,9 +19,9 @@ import time
 import uuid
 import zlib
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
-from . import audit, limits
+from . import audit, grants, limits
 from .auth import AuthError, Principal, require, scope_tenant
 from .db import Cursor, Database, dumps, loads
 from .partitions import FencedError, PartitionLeases
@@ -47,6 +47,11 @@ class ApiError(AuthError):
     pass
 
 
+OT_CAPABILITIES = {"ot.read": "ot.read", "ot.write": "ot.request", "ot.stop": "ot.stop"}
+RESERVED_PREFIXES = ("human.", "entity.", "cp.")  # executed by control-plane extensions, never by worker nodes
+OT_DUAL_APPROVAL_ROLES = ["facility_owner", "safety_officer"]
+
+
 @dataclass
 class Config:
     partitions: int = 16
@@ -60,6 +65,10 @@ class Config:
     retry_max_s: float = 30.0
     allow_private_webhooks: bool = False
     outbox_backoff_s: float = 0.5
+    # HMAC key shared with OT gateways to sign dual-approval execution grants (ADR-0017). None => OT writes are
+    # refused at submission (fail closed). Loaded from a file by the control plane; never logged.
+    ot_grant_key: bytes | None = field(default=None, repr=False)
+    ot_grant_ttl_s: float = 120.0
 
 
 class Service:
@@ -68,6 +77,10 @@ class Service:
         self.db = db
         self.cfg = config or Config()
         self.member_id = member_id
+        # Extension points (enterprise/OT/planning): prefix -> fn(c, svc, task_row) run inside a fenced tx.
+        self.native_executors: dict[str, Callable[..., Any]] = {}
+        self.native_validators: dict[str, Callable[..., Any]] = {}
+        self.part_hooks: list[Callable[[int], Any]] = []
         self.leases = PartitionLeases(db, member_id, ttl=self.cfg.partition_ttl, address=address, version=version)
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
@@ -154,6 +167,11 @@ class Service:
             labels["pool"] = e["pool"]
             labels["trust"] = e["trust"]
             caps = sorted(set(map(str, body.get("capabilities") or [])))
+            bad = [cap for cap in caps if cap.startswith(RESERVED_PREFIXES)]
+            if bad:
+                raise ApiError(400, "reserved_capability", f"capabilities {bad} are executed by the control plane")
+            if any(cap.startswith("ot.") for cap in caps) and e["trust"] != "ot":
+                raise ApiError(403, "ot_trust_required", "OT capabilities require an enrollment with trust=ot")
             c.execute("INSERT INTO nodes(node_id, tenant_id, token_hash, pool, labels, capabilities, resources, version,"
                       " status, max_concurrency, registered_at, last_heartbeat, enrolled_with) VALUES"
                       " (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -247,7 +265,11 @@ class Service:
             site = (t.get("constraints") or {}).get("site")
             if site is not None:
                 require(p, "workflow.submit", tenant, site=site)
+            for ref in _refs(t.get("input")):
+                if ref.split(".")[0] not in (t.get("deps") or []):
+                    raise ApiError(400, "invalid_workflow", f"task {t['name']}: $ref {ref} must name a dependency")
         _check_acyclic(tasks)
+        policies = {t["name"]: self._task_policy(p, tenant, t) for t in tasks}
         for t in tasks:
             # Inline secrets are rejected (not silently redacted): handlers would otherwise run with corrupted
             # input. Callers pass references (keys ending in "_ref") resolved by the worker's secret provider.
@@ -302,9 +324,81 @@ class Service:
                            dumps(t.get("compensation")) if t.get("compensation") else None,
                            dumps(t.get("fallback")) if t.get("fallback") else None,
                            1 if t.get("requires_approval") else 0, now, now, "normal"))
+                pol = policies[t["name"]]
+                if pol:
+                    c.execute("INSERT INTO task_policies(task_id, tenant_id, approval, executor, created_at)"
+                              " VALUES (?,?,?,?,?)", (tid, tenant, dumps(pol.get("approval")) if pol.get("approval")
+                                                      else None, pol.get("executor"), now))
             self._audit(c, p.id, "workflow.submit", tenant, wid, {"name": spec.get("name"), "tasks": len(tasks)})
             self._event(c, tenant, part, "workflow.submitted", wid, {"name": spec.get("name")}, trace_id)
         return {"workflow_id": wid, "partition": part, "deduplicated": False}
+
+    def _task_policy(self, p: Principal, tenant: str, t: dict) -> dict:
+        """Server-side, non-bypassable task policy (B-8, ADR-0017). Mutates ``t`` to the enforced form."""
+        cap = t["capability"]
+        if t.get("constraints") is None:
+            t["constraints"] = {}
+        cons = t["constraints"] if isinstance(t["constraints"], dict) else None
+        if cons is None:
+            raise ApiError(400, "invalid_workflow", f"task {t['name']} constraints must be an object")
+        pol: dict = {}
+        # Fallback/compensation capabilities run without the primary task's approval: they may never be OT
+        # writes, and only ot.stop (a move to the safe state) or a validated control-plane step is allowed.
+        for kind in ("fallback", "compensation"):
+            alt = t.get(kind)
+            if not alt:
+                continue
+            acap = str(alt.get("capability") or "") if isinstance(alt, dict) else ""
+            if not acap:
+                raise ApiError(400, "invalid_workflow", f"task {t['name']}: {kind} needs a capability")
+            if acap.startswith("ot.") and (kind == "fallback" or acap != "ot.stop"):
+                raise ApiError(400, "ot_not_allowed", f"task {t['name']}: {kind} may not use {acap}")
+            if acap == "ot.stop" and not p.can("ot.stop"):
+                raise ApiError(403, "forbidden", "missing permission ot.stop")
+            if acap.startswith(RESERVED_PREFIXES):
+                prefix = acap.split(".", 1)[0] + "."
+                if kind == "fallback" or prefix not in self.native_executors:
+                    raise ApiError(400, "invalid_workflow", f"task {t['name']}: {kind} may not use {acap}")
+                self.native_validators.get(prefix, lambda *_: None)(
+                    p, tenant, {"name": f"{t['name']}:{kind}", "capability": acap, "input": alt.get("input") or {}})
+        user_appr = t.get("approval")
+        if user_appr is not None:
+            if not isinstance(user_appr, dict) or not all(isinstance(r, str) for r in user_appr.get("roles") or []):
+                raise ApiError(400, "invalid_workflow", f"task {t['name']}: approval must be {{roles:[..], count}}")
+            pol["approval"] = {"roles": list(user_appr.get("roles") or ["approver"]),
+                               "count": max(1, int(user_appr.get("count") or 1)),
+                               "distinct_roles": bool(user_appr.get("distinct_roles"))}
+            t["requires_approval"] = True
+        if cap.startswith("ot."):
+            perm = OT_CAPABILITIES.get(cap)
+            if perm is None:
+                raise ApiError(400, "unknown_ot_capability", f"{cap} is not an OT capability ({sorted(OT_CAPABILITIES)})")
+            site = cons.get("site")
+            if not site:
+                raise ApiError(400, "ot_site_required", f"task {t['name']}: OT tasks must name constraints.site")
+            if not p.can(perm):
+                raise ApiError(403, "forbidden", f"missing permission {perm} for {cap}")
+            require(p, "workflow.submit", tenant, site=site)
+            cons["min_trust"] = "ot"
+            cons.setdefault("pool", "ot")
+            if cap == "ot.write":
+                if not self.cfg.ot_grant_key:
+                    raise ApiError(409, "ot_writes_disabled", "no OT grant key configured on the control plane")
+                # Dual approval by two different people holding facility_owner AND safety_officer for this
+                # site; platform admins cannot substitute (strict_roles). Physical writes are never retried.
+                pol["approval"] = {"roles": list(OT_DUAL_APPROVAL_ROLES), "distinct_roles": True,
+                                   "strict_roles": True, "site": site}
+                t["requires_approval"] = True
+                t["max_attempts"] = 1
+                t["idempotent"] = False
+                t.pop("fallback", None)
+        elif cap.startswith(RESERVED_PREFIXES):
+            prefix = cap.split(".", 1)[0] + "."
+            if prefix not in self.native_executors:
+                raise ApiError(400, "no_executor", f"no control-plane executor installed for {prefix}*")
+            pol["executor"] = prefix
+            self.native_validators.get(prefix, lambda *_: None)(p, tenant, t)
+        return pol
 
     def get_workflow(self, p: Principal, wid: str) -> dict:
         w = self.db.query_one("SELECT * FROM workflows WHERE workflow_id=?", (wid,))
@@ -374,7 +468,7 @@ class Service:
                     raise ApiError(409, "invalid_state", f"already {st}")
                 new = "CANCELED"
                 c.execute("UPDATE tasks SET status='CANCELED', reason=?, updated_at=? WHERE workflow_id=? AND status IN"
-                          " ('PENDING','READY','RETRY_SCHEDULED','WAITING_APPROVAL')", ("workflow canceled", now, wid))
+                          " ('PENDING','READY','RETRY_SCHEDULED','WAITING_APPROVAL','WAITING_HUMAN')", ("workflow canceled", now, wid))
                 c.execute("UPDATE tasks SET cancel_requested=1, updated_at=? WHERE workflow_id=? AND status='RUNNING'",
                           (now, wid))
                 c.execute("UPDATE approvals SET status='CANCELED' WHERE subject_type='task' AND status='PENDING' AND"
@@ -438,6 +532,12 @@ class Service:
                                             " status='RUNNING'", (ten, t["capability"])).scalar() or 0
                     if cap_running >= int(cap_limit):
                         continue
+                grant = None
+                if t["capability"] == "ot.write":
+                    try:  # signed before the lease is taken so a missing approval never strands the task
+                        grant = self._ot_grant(c, t, p.id, int(t["lease_epoch"]) + 1, now)
+                    except ApiError:
+                        continue
                 lease_until = now + float(t["timeout_s"]) + self.cfg.lease_grace
                 ok = c.execute("UPDATE tasks SET status='RUNNING', lease_owner=?, lease_epoch=lease_epoch+1,"
                                " lease_until=?, attempts=attempts+1, updated_at=?, version=version+1"
@@ -456,8 +556,23 @@ class Service:
                             "lease_epoch": epoch, "lease_until": lease_until, "timeout_s": t["timeout_s"],
                             "attempt": t["attempts"] + 1, "checkpoint": loads(t["checkpoint"]),
                             "kind": t["kind"], "traceparent": w["trace_id"] if w else None})
+                if grant is not None:
+                    out[-1]["grant"] = grant
         self.metrics["claims"] += len(out)
         return out
+
+    def _ot_grant(self, c: Cursor, t: dict, node_id: str, epoch: int, now: float) -> dict:
+        a = c.execute("SELECT * FROM approvals WHERE subject_type='task' AND subject_id=? AND status='APPROVED'"
+                      " ORDER BY created_at DESC LIMIT 1", (t["task_id"],)).one()
+        if a is None or not self.cfg.ot_grant_key:
+            raise ApiError(409, "ot_grant_unavailable", "OT write without approved dual approval")
+        body = {"task_id": t["task_id"], "tenant_id": t["tenant_id"], "approval_id": a["approval_id"],
+                "command_hash": a["command_hash"], "node_id": node_id, "lease_epoch": epoch,
+                "site": (loads(t["constraints"], {}) or {}).get("site"),
+                "decisions": [{"by": d["by"], "role": d["role"], "decision": d["decision"]}
+                              for d in loads(a["decisions"], [])],
+                "issued_at": now, "expires_at": now + self.cfg.ot_grant_ttl_s}
+        return grants.sign(self.cfg.ot_grant_key, body)
 
     def _lease_row(self, c: Cursor, p: Principal, task_id: str, epoch: int, statuses: tuple[str, ...],
                    lock_workflow: bool = False) -> dict:
@@ -605,7 +720,7 @@ class Service:
             roles_needed: list[str] = list(req.get("roles") or ["approver"])
             role_used = next((r for r in roles_needed if r in p.roles and
                               r not in [d.get("role") for d in decs if req.get("distinct_roles")]), None)
-            if role_used is None and not p.is_platform_admin:
+            if role_used is None and (req.get("strict_roles") or not p.is_platform_admin):
                 raise ApiError(403, "role_required", f"one of roles {roles_needed} required")
             decs.append({"by": p.id, "role": role_used, "decision": decision, "at": now, "note": note[:500]})
             status = "PENDING"
@@ -683,6 +798,10 @@ class Service:
                 for wid in wids:
                     self._advance(part, wid)
                     stats["workflows"] += 1
+                if self.native_executors:
+                    self._run_native(part)
+                for hook in self.part_hooks:
+                    hook(part)
             except FencedError:
                 stats["fenced"] += 1
                 self.metrics["fenced_rejections"] += 1
@@ -692,6 +811,45 @@ class Service:
             except FencedError:
                 self.metrics["fenced_rejections"] += 1
         return stats
+
+    def _run_native(self, part: int, batch: int = 50) -> None:
+        rows = self.db.query(
+            "SELECT t.task_id, p.executor FROM tasks t JOIN task_policies p ON p.task_id=t.task_id"
+            " JOIN workflows w ON w.workflow_id=t.workflow_id WHERE t.part=? AND t.status='READY'"
+            " AND p.executor IS NOT NULL AND (w.status='RUNNING' OR (w.status='COMPENSATING' AND"
+            " t.kind='compensation')) ORDER BY t.priority DESC,"
+            " t.created_at LIMIT ?", (part, batch))
+        for r in rows:
+            fn = self.native_executors.get(r["executor"])
+            if fn is None:
+                continue
+            with self.db.tx(lock=True) as c:
+                self.leases.fence(c, part, kind="native.exec", ref=r["task_id"])
+                t = c.execute("SELECT * FROM tasks WHERE task_id=?" + self.fu, (r["task_id"],)).one()
+                if t is None or t["status"] != "READY":
+                    continue
+                c.execute("UPDATE tasks SET attempts=attempts+1 WHERE task_id=?", (t["task_id"],))
+                try:
+                    fn(c, self, t)
+                except ApiError as e:
+                    self.native_finish(c, t, "FAILED", error=f"{e.code}: {e.message}")
+
+    def native_finish(self, c: Cursor, t: dict, status: str, *, output: Any = None, error: str | None = None,
+                      reason: str | None = None) -> None:
+        """Terminal transition for tasks executed by the control plane (caller holds a fenced transaction)."""
+        now = time.time()
+        output = redact(output)
+        if status == "SUCCEEDED":
+            c.execute("INSERT INTO effects(idem_key, task_id, tenant_id, node_id, lease_epoch, result, created_at)"
+                      " VALUES (?,?,?,?,?,?,?)", (t["idem_key"], t["task_id"], t["tenant_id"], self.member_id,
+                                                  t["lease_epoch"], dumps(output), now))
+        c.execute("UPDATE tasks SET status=?, output=?, error=?, reason=?, updated_at=?, version=version+1"
+                  " WHERE task_id=?", (status, dumps(output) if output is not None else None,
+                                       redact(error)[:2000] if error else None, reason or status.lower(), now,
+                                       t["task_id"]))
+        c.execute("UPDATE workflows SET dirty=1, updated_at=? WHERE workflow_id=?", (now, t["workflow_id"]))
+        self._event(c, t["tenant_id"], t["part"], f"task.{status.lower()}", t["task_id"],
+                    {"workflow_id": t["workflow_id"], "name": t["name"], "reason": reason})
 
     def _expire_nodes(self) -> None:
         cutoff = time.time() - self.cfg.node_ttl
@@ -762,7 +920,7 @@ class Service:
             next_check = 0.0
             if w["deadline"] and w["deadline"] < now and w["status"] == "RUNNING":
                 c.execute("UPDATE tasks SET status='CANCELED', reason='deadline exceeded', updated_at=? WHERE"
-                          " workflow_id=? AND status IN ('PENDING','READY','RETRY_SCHEDULED','WAITING_APPROVAL')",
+                          " workflow_id=? AND status IN ('PENDING','READY','RETRY_SCHEDULED','WAITING_APPROVAL','WAITING_HUMAN')",
                           (now, wid))
                 c.execute("UPDATE tasks SET cancel_requested=1 WHERE workflow_id=? AND status='RUNNING'", (wid,))
                 c.execute("UPDATE workflows SET status='FAILED', reason='deadline exceeded', updated_at=?, dirty=0"
@@ -779,12 +937,20 @@ class Service:
                         self._set(c, t, "SKIPPED", "dependency did not succeed")
                         changed = True
                     elif all(d["status"] == "SUCCEEDED" for d in deps):
+                        inp = loads(t["input"])
+                        if _has_refs(inp):  # bind upstream outputs now, before approval hashing/claiming
+                            inp = _resolve_refs(inp, by_name)
+                            c.execute("UPDATE tasks SET input=? WHERE task_id=?", (dumps(inp), t["task_id"]))
+                            t["input"] = dumps(inp)
                         if t["requires_approval"]:
                             self._set(c, t, "WAITING_APPROVAL", "approval required before execution")
+                            tp = c.execute("SELECT approval FROM task_policies WHERE task_id=?",
+                                           (t["task_id"],)).one()
+                            required = loads(tp["approval"]) if tp and tp["approval"] else None
                             self.create_approval(c, tenant=t["tenant_id"], subject_type="task",
                                                  subject_id=t["task_id"],
                                                  command={"capability": t["capability"], "input": loads(t["input"])},
-                                                 required={"roles": ["approver"], "count": 1},
+                                                 required=required or {"roles": ["approver"], "count": 1},
                                                  requested_by=w["created_by"], reason=f"task {t['name']}")
                             self._event(c, t["tenant_id"], part, "approval.requested", t["task_id"],
                                         {"workflow_id": wid})
@@ -837,6 +1003,10 @@ class Service:
                                       **(spec.get("input") or {})}), t["constraints"], 1,
                                hashlib.sha256(f"comp:{t['idem_key']}".encode()).hexdigest(), 5, 100,
                                float(spec.get("timeout_s") or 60), now, now, "compensation"))
+                    ccap = str(spec.get("capability") or "")
+                    if ccap.startswith(RESERVED_PREFIXES):
+                        c.execute("INSERT INTO task_policies(task_id, tenant_id, approval, executor, created_at)"
+                                  " VALUES (?,?,?,?,?)", (tid, t["tenant_id"], None, ccap.split(".", 1)[0] + ".", now))
                     prev = name
                 c.execute("UPDATE workflows SET status='COMPENSATING', reason=?, dirty=1, updated_at=? WHERE"
                           " workflow_id=?", (f"saga compensation after failure of {failed[0]['name']}", now, wid))
@@ -873,6 +1043,44 @@ class Service:
             return self.db.query("SELECT * FROM dead_letters WHERE status=? ORDER BY id", (status,))
         return self.db.query("SELECT * FROM dead_letters WHERE status=? AND tenant_id=? ORDER BY id",
                              (status, p.tenant_id))
+
+
+def _refs(value: Any) -> list[str]:
+    """``{"$ref": "<task>.output.<path>"}`` placeholders inside a task input."""
+    out: list[str] = []
+    if isinstance(value, dict):
+        if set(value) == {"$ref"} and isinstance(value["$ref"], str):
+            return [value["$ref"]]
+        for v in value.values():
+            out += _refs(v)
+    elif isinstance(value, list):
+        for v in value:
+            out += _refs(v)
+    return out
+
+
+def _has_refs(value: Any) -> bool:
+    return bool(_refs(value))
+
+
+def _resolve_refs(value: Any, by_name: dict) -> Any:
+    if isinstance(value, dict):
+        if set(value) == {"$ref"} and isinstance(value["$ref"], str):
+            parts = value["$ref"].split(".")
+            dep = by_name.get(parts[0])
+            cur: Any = {"output": loads(dep["output"]) if dep else None}
+            for key in parts[1:]:
+                if isinstance(cur, dict):
+                    cur = cur.get(key)
+                elif isinstance(cur, list) and key.isdigit() and int(key) < len(cur):
+                    cur = cur[int(key)]
+                else:
+                    cur = None
+            return cur
+        return {k: _resolve_refs(v, by_name) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_refs(v, by_name) for v in value]
+    return value
 
 
 def _matches(constraints: dict, labels: dict, node_tenant: str) -> bool:

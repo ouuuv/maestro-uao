@@ -354,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-private-webhooks", action="store_true")
     ap.add_argument("--bootstrap-token-file", help="create a platform admin token and write it here")
     ap.add_argument("--ready-file", help="write the bound URL to this file once serving")
+    ap.add_argument("--ot-grant-key-file", default=os.environ.get("UAO_OT_GRANT_KEY_FILE"),
+                    help="HMAC key shared with OT gateways; without it ot.write is refused (fail closed)")
     ap.add_argument("--ui", action="store_true", default=True)
     a = ap.parse_args(argv)
     logging.basicConfig(level=os.environ.get("UAO_LOG_LEVEL", "WARNING"))
@@ -367,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.tls_cert:
         tls = {"cert": a.tls_cert, "key": a.tls_key, "client_ca": a.client_ca}
     cfg = Config(partitions=a.partitions, partition_ttl=a.partition_ttl, node_ttl=a.node_ttl,
-                 min_worker_version=a.min_worker_version, allow_private_webhooks=a.allow_private_webhooks)
+                 min_worker_version=a.min_worker_version, allow_private_webhooks=a.allow_private_webhooks,
+                 ot_grant_key=Path(a.ot_grant_key_file).read_bytes().strip() if a.ot_grant_key_file else None)
     exts = []
     if a.ui:
         try:
@@ -380,6 +383,11 @@ def main(argv: list[str] | None = None) -> int:
         exts.append(EnterpriseExtension())
     except ImportError:
         pass  # enterprise extension not installed: optional
+    try:
+        from ..planning.api import PlanningExtension
+        exts.append(PlanningExtension())
+    except ImportError:
+        pass  # planning extension not installed: optional
     cp = ControlPlane(db, member_id=a.member, config=cfg, host=a.host, port=a.port, tls=tls, extensions=exts).start()
     if a.ready_file:
         Path(a.ready_file).write_text(cp.url)

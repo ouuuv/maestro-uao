@@ -140,6 +140,9 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
         def do_POST(self) -> None:
             self._handle("POST")
 
+        def do_PUT(self) -> None:
+            self._handle("PUT")
+
         def do_DELETE(self) -> None:
             self._handle("DELETE")
 
@@ -223,3 +226,6 @@ class Client:
 
     def post(self, path: str, body: Any = None, **kw: Any) -> Any:
         return self.request("POST", path, body if body is not None else {}, **kw)
+
+    def put(self, path: str, body: Any = None, **kw: Any) -> Any:
+        return self.request("PUT", path, body if body is not None else {}, **kw)
