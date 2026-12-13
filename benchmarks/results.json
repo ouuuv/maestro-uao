@@ -1,0 +1,37 @@
+{
+  "python": "3.14.8",
+  "cpus": 2,
+  "platform": "Linux-6.1.155-x86_64-with-glibc2.43",
+  "registry": {
+    "capabilities": 1000000,
+    "register_seconds": 37.0,
+    "register_per_sec": 27029,
+    "registry_rss_mb": 892.7,
+    "bytes_per_capability": 936,
+    "select_p50_ms": 1.369,
+    "select_p99_ms": 2.506,
+    "spread_invocations": 20000,
+    "spread_ok": 20000,
+    "spread_per_sec": 3968,
+    "live_connectors_after": 1000,
+    "connector_pool_cap": 1000
+  },
+  "virtual_agents": {
+    "addressable_agents": 1000000,
+    "messages": 200000,
+    "ok": 200000,
+    "seconds": 14.97,
+    "messages_per_sec": 13360,
+    "max_active": 10000,
+    "active_after": 10000,
+    "activations": 200000,
+    "deactivations": 190000,
+    "rss_delta_mb": -483.1
+  },
+  "workflow": {
+    "fan_out_items": 100000,
+    "status": "SUCCEEDED",
+    "seconds": 7.16,
+    "items_per_sec": 13971
+  }
+}

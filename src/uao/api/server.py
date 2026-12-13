@@ -1,0 +1,195 @@
+"""Minimal asyncio HTTP/1.1 JSON API (no dependencies).
+
+Endpoints
+---------
+GET  /health                      liveness
+GET  /stats                       orchestrator statistics
+GET  /metrics                     Prometheus text
+GET  /capabilities?kind=&tag=&state=&q=&offset=&limit=
+GET  /capabilities/{key}
+POST /capabilities                {"manifest": {...}}          -> DISCOVERED (external path)
+POST /capabilities/{key}/state    {"to": "DISABLED", "reason": "..."}
+POST /invoke                      {"capability"|"query", "operation", "input", ...}
+POST /workflows                   {"plan": {...}, "inputs": {...}, "deadline": s}
+GET  /workflows                   list
+GET  /workflows/{id}              status + tasks
+POST /workflows/{id}/cancel
+POST /workflows/{id}/resume
+GET  /approvals                   pending approvals
+POST /approvals/{id}              {"grant": true}
+GET  /events?n=100&type=&workflow=
+
+Authentication: if ``UAO_API_TOKENS`` is set (``token:actor,token2:actor2``)
+every request must carry ``Authorization: Bearer <token>``; the actor identity
+is derived from the token, never from the request body.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import urllib.parse
+from typing import Any
+
+from ..core.orchestrator import Orchestrator
+from ..core.registry import Query
+from ..core.types import LifecycleState, UAOError
+
+MAX_BODY = 8 * 1024 * 1024
+
+
+class APIServer:
+    def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
+                 tokens: dict[str, str] | None = None):
+        self.orch = orch
+        self.host, self.port = host, port
+        env = os.environ.get("UAO_API_TOKENS", "")
+        self.tokens = tokens if tokens is not None else dict(
+            p.split(":", 1) for p in env.split(",") if ":" in p)
+        self._server: asyncio.base_events.Server | None = None
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=MAX_BODY)
+        sock = self._server.sockets[0].getsockname()
+        self.port = sock[1]
+
+    async def serve_forever(self) -> None:
+        await self.start()
+        assert self._server
+        async with self._server:
+            await self._server.serve_forever()
+
+    async def stop(self) -> None:
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                method, target, _ = line.decode("latin-1").split(" ", 2)
+                headers: dict[str, str] = {}
+                while True:
+                    h = await reader.readline()
+                    if h in (b"\r\n", b"\n", b""):
+                        break
+                    k, _, v = h.decode("latin-1").partition(":")
+                    headers[k.strip().lower()] = v.strip()
+                n = int(headers.get("content-length", "0") or 0)
+                if n > MAX_BODY:
+                    await self._send(writer, 413, {"error": "body too large"})
+                    break
+                body = await reader.readexactly(n) if n else b""
+                status, payload, ctype = await self._route(method, target, headers, body)
+                await self._send(writer, status, payload, ctype)
+                if headers.get("connection", "").lower() == "close":
+                    break
+        except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+            pass
+        finally:
+            writer.close()
+
+    async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any, ctype: str = "application/json") -> None:
+        data = payload.encode() if isinstance(payload, str) else json.dumps(payload, default=str).encode()
+        reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized",
+                  403: "Forbidden", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large",
+                  429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
+        w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
+                f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
+        await w.drain()
+
+    def _actor(self, headers: dict[str, str]) -> str | None:
+        if not self.tokens:
+            return "local"
+        auth = headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            return self.tokens.get(auth[7:])
+        return None
+
+    async def _route(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, Any, str]:
+        url = urllib.parse.urlsplit(target)
+        parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
+        qs = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if parts == ["health"]:
+            return 200, {"status": "ok"}, "application/json"
+        actor = self._actor(headers)
+        if actor is None:
+            return 401, {"error": "unauthorized"}, "application/json"
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return 400, {"error": "invalid JSON"}, "application/json"
+        o = self.orch
+        try:
+            if parts == ["metrics"]:
+                return 200, o.metrics.prometheus(), "text/plain; version=0.0.4"
+            if parts == ["stats"]:
+                return 200, o.stats(), "application/json"
+            if parts and parts[0] == "capabilities":
+                if len(parts) == 1 and method == "GET":
+                    recs = o.registry.search(kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
+                                             text=qs.get("q"), offset=int(qs.get("offset", 0)),
+                                             limit=min(int(qs.get("limit", 50)), 1000))
+                    return 200, {"items": [r.to_dict() for r in recs], "total": len(o.registry)}, "application/json"
+                if len(parts) == 1 and method == "POST":
+                    rec = o.registry.register(data["manifest"], actor=actor)
+                    return 201, rec.to_dict(), "application/json"
+                if len(parts) == 2 and method == "GET":
+                    rec = o.registry.get(parts[1])
+                    return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json"
+                if len(parts) == 3 and parts[2] == "state" and method == "POST":
+                    rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
+                                                reason=data.get("reason", ""),
+                                                expected_revision=data.get("expected_revision"))
+                    if rec.state is not LifecycleState.ACTIVE:
+                        await o.pool.evict(rec.key)
+                    return 200, rec.to_dict(), "application/json"
+            if parts == ["invoke"] and method == "POST":
+                q = Query(**data["query"]) if data.get("query") else None
+                env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
+                                     query=q, tenant=data.get("tenant", "default"), actor=actor,
+                                     idempotency_key=data.get("idempotency_key") or headers.get("idempotency-key"),
+                                     timeout=data.get("timeout"), actor_id=data.get("actor_id"))
+                return 200, env.to_dict(), "application/json"
+            if parts and parts[0] == "workflows":
+                if len(parts) == 1 and method == "POST":
+                    run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=data.get("tenant", "default"),
+                                         actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"))
+                    if data.get("wait"):
+                        await run.done.wait()
+                    return 202, run.to_dict(include_plan=False), "application/json"
+                if len(parts) == 1:
+                    return 200, {"items": [{"id": r.id, "status": r.status.value, "goal": r.plan.goal}
+                                           for r in o.runs()[-500:]]}, "application/json"
+                run = o.get_run(parts[1])
+                if len(parts) == 3 and parts[2] == "resume" and method == "POST":
+                    run = await o.resume(parts[1])
+                    return 202, run.to_dict(include_plan=False), "application/json"
+                if run is None:
+                    return 404, {"error": "workflow not found"}, "application/json"
+                if len(parts) == 2:
+                    return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json"
+                if parts[2] == "cancel" and method == "POST":
+                    return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json"
+            if parts == ["approvals"]:
+                return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")]}, "application/json"
+            if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
+                o.approve(parts[1], actor, bool(data.get("grant", True)), data.get("ttl", 3600))
+                return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
+            if parts == ["events"]:
+                evs = o.events.tail(min(int(qs.get("n", 100)), 5000), type_prefix=qs.get("type"),
+                                    workflow_id=qs.get("workflow"))
+                return 200, {"items": [e.to_dict() for e in evs]}, "application/json"
+            return 404, {"error": "not found"}, "application/json"
+        except UAOError as e:
+            code = {"SECURITY_BLOCK": 403, "AUTHORIZATION": 403, "RATE_LIMITED": 429}.get(e.category.value, 400)
+            if e.code in ("capability_not_found",):
+                code = 404
+            return code, {"error": e.info().to_dict()}, "application/json"
+        except PermissionError as e:
+            return 403, {"error": str(e)}, "application/json"
+        except (KeyError, ValueError, TypeError) as e:
+            return 400, {"error": f"bad request: {type(e).__name__}: {e}"}, "application/json"

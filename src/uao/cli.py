@@ -1,0 +1,154 @@
+"""``uao`` command line.
+
+  uao validate MANIFEST.json            validate a capability manifest
+  uao serve [--fleet fleet.json] [--db uao.db] [--host H] [--port P]
+  uao run PLAN.json [--fleet fleet.json] [--inputs '{...}']
+  uao import PATH --actor NAME [--root DIR]
+  uao bench [--capabilities N] [--agents N] [--invocations N]
+
+A *fleet* file lists capabilities to load at start-up::
+
+  {"capabilities": [
+     {"manifest": {...}, "factory": "package.module:callable", "activate": true},
+     {"manifest_file": "manifests/search.json"}
+  ]}
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from .core.manifest import parse_manifest
+from .core.orchestrator import Orchestrator
+from .core.store import MemoryStore, SQLiteStore
+from .core.types import UAOError
+
+
+def _load_obj(spec: str) -> Any:
+    mod, _, attr = spec.partition(":")
+    obj: Any = importlib.import_module(mod)
+    for part in attr.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+def _read(path: str) -> Any:
+    p = Path(path)
+    text = p.read_text()
+    if p.suffix in (".yaml", ".yml"):
+        import yaml
+        return yaml.safe_load(text)
+    return json.loads(text)
+
+
+def load_fleet(orch: Orchestrator, path: str) -> int:
+    base = Path(path).parent
+    data = _read(path)
+    n = 0
+    for item in data.get("capabilities", []):
+        raw = item.get("manifest") or _read(str(base / item["manifest_file"]))
+        factory = _load_obj(item["factory"]) if item.get("factory") else None
+        orch.registry.register(parse_manifest(raw), factory=factory, activate=item.get("activate", True),
+                               actor="fleet-loader")
+        n += 1
+    return n
+
+
+def _orch(args: argparse.Namespace) -> Orchestrator:
+    store = SQLiteStore(args.db) if getattr(args, "db", None) else MemoryStore()
+    orch = Orchestrator(store=store)
+    if getattr(args, "fleet", None):
+        n = load_fleet(orch, args.fleet)
+        print(f"loaded {n} capabilities from {args.fleet}", file=sys.stderr)
+    return orch
+
+
+async def _serve(args: argparse.Namespace) -> None:
+    from .api.server import APIServer
+    orch = _orch(args)
+    srv = APIServer(orch, args.host, args.port)
+    await srv.start()
+    print(f"maestro-uao listening on http://{srv.host}:{srv.port}", file=sys.stderr)
+
+    async def housekeeping() -> None:
+        while True:
+            await asyncio.sleep(30)
+            await orch.maintenance()
+    hk = asyncio.create_task(housekeeping())
+    try:
+        await asyncio.Event().wait()
+    finally:
+        hk.cancel()
+        await srv.stop()
+        await orch.close()
+
+
+async def _run(args: argparse.Namespace) -> int:
+    orch = _orch(args)
+    run = await orch.run(_read(args.plan), inputs=json.loads(args.inputs or "{}"))
+    print(json.dumps(run.to_dict(include_plan=False), indent=2, default=str, ensure_ascii=False))
+    await orch.close()
+    return 0 if run.status.value == "SUCCEEDED" else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser("uao", description="Maestro UAO orchestrator")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("validate")
+    v.add_argument("manifest")
+    s = sub.add_parser("serve")
+    s.add_argument("--fleet")
+    s.add_argument("--db")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8700)
+    r = sub.add_parser("run")
+    r.add_argument("plan")
+    r.add_argument("--fleet")
+    r.add_argument("--db")
+    r.add_argument("--inputs")
+    i = sub.add_parser("import")
+    i.add_argument("path")
+    i.add_argument("--actor", required=True)
+    i.add_argument("--root")
+    b = sub.add_parser("bench")
+    b.add_argument("--capabilities", type=int, default=1_000_000)
+    b.add_argument("--agents", type=int, default=1_000_000)
+    b.add_argument("--invocations", type=int, default=200_000)
+    args = ap.parse_args(argv)
+
+    try:
+        if args.cmd == "validate":
+            m = parse_manifest(_read(args.manifest))
+            print(json.dumps({"valid": True, "key": m.key, "digest": m.digest}))
+            return 0
+        if args.cmd == "serve":
+            asyncio.run(_serve(args))
+            return 0
+        if args.cmd == "run":
+            return asyncio.run(_run(args))
+        if args.cmd == "import":
+            from .core.registry import CapabilityRegistry
+            from .importer import Importer
+            rep = Importer(CapabilityRegistry(), args.root).import_path(args.path, actor=args.actor)
+            print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+            return 1 if rep.blocking else 0
+        if args.cmd == "bench":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+            from scale import run_all  # type: ignore[import-not-found]
+            asyncio.run(run_all(args.capabilities, args.agents, args.invocations))
+            return 0
+    except UAOError as e:
+        print(json.dumps({"error": e.info().to_dict()}), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

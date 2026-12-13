@@ -1,0 +1,4 @@
+{"tasks": [
+  {"id": "loud", "capability": "shout", "input": {"$ref": "input.text"}},
+  {"id": "count", "capability": "word-count", "input": {"$ref": "loud.output"}}
+]}

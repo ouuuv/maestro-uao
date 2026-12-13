@@ -1,0 +1,62 @@
+{
+  "capabilities": [
+    {
+      "manifest": {
+        "manifest_version": "1.0",
+        "capability_id": "word-count",
+        "name": "word-count",
+        "description": "example tool word-count",
+        "kind": "tool",
+        "version": "1.0.0",
+        "publisher": "examples",
+        "source": {
+          "type": "internal"
+        },
+        "protocol": "python",
+        "operations": [
+          {
+            "name": "run",
+            "idempotent": true
+          }
+        ],
+        "permissions": {},
+        "resource_limits": {},
+        "risk_class": "low",
+        "owner": "examples",
+        "tags": [
+          "text"
+        ]
+      },
+      "factory": "tools:word_count"
+    },
+    {
+      "manifest": {
+        "manifest_version": "1.0",
+        "capability_id": "shout",
+        "name": "shout",
+        "description": "example tool shout",
+        "kind": "tool",
+        "version": "1.0.0",
+        "publisher": "examples",
+        "source": {
+          "type": "internal"
+        },
+        "protocol": "python",
+        "operations": [
+          {
+            "name": "run",
+            "idempotent": true
+          }
+        ],
+        "permissions": {},
+        "resource_limits": {},
+        "risk_class": "low",
+        "owner": "examples",
+        "tags": [
+          "text"
+        ]
+      },
+      "factory": "tools:shout"
+    }
+  ]
+}
