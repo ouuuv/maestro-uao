@@ -1,0 +1,80 @@
+"""mTLS between workers/clients and the control plane (B-11 transport security)."""
+import shutil
+import ssl
+import subprocess
+import tempfile
+
+import pytest
+
+from uao.distributed.controlplane import ControlPlane, bootstrap_admin
+from uao.distributed.db import Database
+from uao.distributed.harness import fresh_database, wait_for
+from uao.distributed.http import Client
+from uao.distributed.service import Config
+from uao.distributed.worker import Worker, WorkerConfig
+
+pytestmark = pytest.mark.skipif(not shutil.which("openssl"), reason="openssl not available")
+
+
+def _sh(*a, cwd):
+    subprocess.run(list(a), cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def pki():
+    d = tempfile.mkdtemp(prefix="agent_b_pki_")
+    _sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem",
+        "-days", "1", "-subj", "/CN=uao-test-ca", cwd=d)
+    with open(f"{d}/san.ext", "w") as f:
+        f.write("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n")
+    for name in ("server", "client"):
+        _sh("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr",
+            "-subj", f"/CN=uao-{name}", cwd=d)
+        _sh("openssl", "x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-out", f"{name}.pem", "-days", "1", "-extfile", "san.ext", cwd=d)
+    # a client certificate from a different (untrusted) CA
+    _sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "rogue.key", "-out", "rogue.pem",
+        "-days", "1", "-subj", "/CN=rogue", cwd=d)
+    return d
+
+
+def test_mtls_control_plane_and_worker(pki, tmp_path):
+    dsn = fresh_database(None, str(tmp_path))
+    cfg = Config(partitions=2, partition_ttl=2.0)
+    admin = bootstrap_admin(Database(dsn), partitions=2)
+    cp = ControlPlane(Database(dsn), config=cfg, tick_s=0.05,
+                      tls={"cert": f"{pki}/server.pem", "key": f"{pki}/server.key",
+                           "client_ca": f"{pki}/ca.pem"}).start()
+    try:
+        assert cp.url.startswith("https://")
+        good = Client(cp.url, admin, ca=f"{pki}/ca.pem", cert=f"{pki}/client.pem", key=f"{pki}/client.key")
+        wait_for(lambda: len(cp.svc.leases.held) == 2, 10)
+        assert good.get("/v1/whoami")["tenant_id"] == "*"
+        # no client certificate -> handshake rejected
+        with pytest.raises((ConnectionError, ssl.SSLError, OSError)):
+            Client(cp.url, admin, ca=f"{pki}/ca.pem", retries=0).get("/v1/whoami")
+        # client certificate from an untrusted CA -> rejected
+        with pytest.raises((ConnectionError, ssl.SSLError, OSError)):
+            Client(cp.url, admin, ca=f"{pki}/ca.pem", cert=f"{pki}/rogue.pem", key=f"{pki}/rogue.key",
+                   retries=0).get("/v1/whoami")
+        # server not trusted by client (no CA given) -> rejected (no silent downgrade)
+        with pytest.raises((ConnectionError, ssl.SSLError, OSError)):
+            Client(cp.url, admin, cert=f"{pki}/client.pem", key=f"{pki}/client.key", retries=0).get("/healthz")
+        # worker over mTLS end to end
+        tok = good.post("/v1/admin/enrollment-tokens", {"tenant_id": "acme"})["token"]
+        w = Worker(WorkerConfig(cp_urls=[cp.url], state_dir=str(tmp_path / "w"), enrollment_token=tok,
+                                capabilities=["echo"], poll_wait_s=0.3, heartbeat_s=0.5, forward_s=0.2,
+                                ca=f"{pki}/ca.pem", cert=f"{pki}/client.pem", key=f"{pki}/client.key"))
+        w.start_background()
+        try:
+            sub = Client(cp.url, good.post("/v1/admin/tokens", {"tenant_id": "acme", "roles": ["submitter"]})["token"],
+                         ca=f"{pki}/ca.pem", cert=f"{pki}/client.pem", key=f"{pki}/client.key")
+            wid = sub.post("/v1/workflows", {"name": "tls", "tasks": [{"name": "a", "capability": "echo",
+                                                                        "input": {"m": 1}}]})["workflow_id"]
+            wf = wait_for(lambda: (lambda x: x if x["status"] == "SUCCEEDED" else None)(
+                sub.get(f"/v1/workflows/{wid}")), 20)
+            assert wf["status"] == "SUCCEEDED"
+        finally:
+            w.kill()
+    finally:
+        cp.stop()
