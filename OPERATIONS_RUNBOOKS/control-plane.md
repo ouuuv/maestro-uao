@@ -20,3 +20,8 @@ python -m uao.distributed.controlplane --db "$UAO_DB" --member cp-b --port 8701 
 ## ما لا تفعله
 - لا تشغّل نسختين بنفس `--member` على أقسام مختلفة يدوياً.
 - لا تعدّل جدول `cp_partitions` يدوياً؛ إن لزم، أوقف كل النسخ أولاً.
+
+## مهلات الجلسات في PostgreSQL
+كل اتصال يضبط `idle_in_transaction_session_timeout` (افتراضياً 10 ث، `UAO_PG_IDLE_TX_TIMEOUT_MS`) و`statement_timeout` (30 ث، `UAO_PG_STATEMENT_TIMEOUT_MS`). نسخة متجمدة داخل معاملة تُقطع جلستها فتتحرر أقفالها ويستمر الاستيلاء على أقسامها؛ أي كتابة لاحقة منها تُرفض بالـ fencing. مُختبَر في `test_db.py::test_frozen_transaction_holder_is_aborted_and_locks_released`.
+
+**SQLite:** كاتب واحد؛ نسخة متجمدة تمسك قفل الكتابة توقف كل النسخ. لذلك SQLite للتطوير ونسخة واحدة فقط، ويطبع الـ CP تحذيراً عند استخدامه.

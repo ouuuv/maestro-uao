@@ -2,8 +2,8 @@
 
 | الملف | المحتوى |
 |---|---|
-| `pytest-full-py312-sqlite-postgresql.txt` | تشغيل كامل لكل الاختبارات (`pytest -v -rs tests`): **167 ناجحاً، 0 متخطى، 0 فاشل**، في 145.0 ث. الاختبارات الموزعة مُعامَلة على SQLite وPostgreSQL |
-| `pytest-full-py314-sqlite-summary.txt` | Python 3.14 بدون PostgreSQL: 132 ناجحاً، 2 متخطى (حالتا PostgreSQL فقط) — يتحقق من TLS الصارم (VERIFY_X509_STRICT) |
+| `pytest-full-py312-sqlite-postgresql.txt` | تشغيل كامل لكل الاختبارات (`pytest -v -rs tests`): **168 ناجحاً، 0 متخطى، 0 فاشل**، في 139.7 ث. الاختبارات الموزعة مُعامَلة على SQLite وPostgreSQL |
+| `pytest-full-py314-sqlite-summary.txt` | Python 3.14 بدون PostgreSQL: 131 ناجحاً، 4 متخطاة (حالات تتطلب PostgreSQL، مذكورة بأسبابها) — يتحقق من TLS الصارم (VERIFY_X509_STRICT) |
 | `backup_restore.jsonl` | قياسات النسخ/الاستعادة الفعلية: مدة النسخ، مدة الاستعادة، RTO حتى أول workflow جديد ناجح، نافذة RPO وعدد الـ workflows المفقودة بعد النسخة |
 
 ## البيئة
