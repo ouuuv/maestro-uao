@@ -1,0 +1,4 @@
+{"backend": "sqlite", "restore_target": "sqlite", "backup_duration_s": 0.0077, "restore_duration_s": 0.0098, "rto_to_first_new_workflow_s": 0.228, "rpo_window_s": 0.118, "workflows_lost_after_backup": 5, "rows": 341}
+{"backend": "sqlite", "restore_target": "postgresql", "backup_duration_s": 0.0079, "restore_duration_s": 0.0966, "rto_to_first_new_workflow_s": 0.393, "rpo_window_s": 0.118, "workflows_lost_after_backup": 5, "rows": 341}
+{"backend": "postgresql", "restore_target": "postgresql", "backup_duration_s": 0.0203, "restore_duration_s": 0.1315, "rto_to_first_new_workflow_s": 0.409, "rpo_window_s": 0.335, "workflows_lost_after_backup": 5, "rows": 341}
+{"backend": "postgresql", "restore_target": "sqlite", "backup_duration_s": 0.0218, "restore_duration_s": 0.0114, "rto_to_first_new_workflow_s": 0.269, "rpo_window_s": 0.339, "workflows_lost_after_backup": 5, "rows": 336}

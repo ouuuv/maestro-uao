@@ -19,5 +19,6 @@
 | [0013](ADR-0013-admin-ui.md) | واجهة الإدارة | ACCEPTED (تنفيذي) |
 | [0014](ADR-0014-untrusted-execution-isolation.md) | عزل التنفيذ غير الموثوق | ACCEPTED (تنفيذي) |
 | [0015](ADR-0015-enterprise-domain-model.md) | نموذج المجال المؤسسي والصناعي | ACCEPTED (تنفيذي) |
+| [0016](ADR-0016-secrets-and-label-authority.md) | رفض الأسرار المضمنة وسلطة وسوم العقد | ACCEPTED (تنفيذي) |
 
 «ACCEPTED (تنفيذي)» يعني أن الوكيل B اعتمده للتنفيذ ضمن صلاحياته؛ يبقى خاضعاً لمراجعة مالك المعمارية (UAO-P02-010) ويمكن استبداله بـADR لاحق.
