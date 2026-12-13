@@ -151,10 +151,10 @@ def migrate(db: Database, *, partitions: int = 16) -> list[int]:
                     applied.append(version)
         with db.tx(lock=True) as c:
             have = c.execute("SELECT COUNT(*) FROM cp_partitions").scalar() or 0
-            for p in range(int(have), partitions):
+            for p in range(int(have), partitions):  # partitions=0 -> do not seed (restore)
                 c.execute("INSERT INTO cp_partitions(part, owner, epoch, lease_until) VALUES (?,?,?,?)",
                           (p, None, 0, 0))
-            if c.execute("SELECT 1 FROM audit_head WHERE id=1").one() is None:
+            if partitions and c.execute("SELECT 1 FROM audit_head WHERE id=1").one() is None:
                 c.execute("INSERT INTO audit_head(id, hash, seq) VALUES (1, ?, 0)", ("0" * 64,))
     finally:
         if lock_cm is not None:
