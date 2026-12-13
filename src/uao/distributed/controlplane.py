@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from . import audit
+from . import audit, knowledge
 from .auth import AuthError, Principal, authenticate, create_api_token, require, scope_tenant
 from .db import ConflictError, Database, DatabaseUnavailable, loads
 from .http import HTTPError, Raw, Request, Router, make_server, serve_in_thread
@@ -48,7 +48,8 @@ class ControlPlane:
         self.url = f"{scheme}://{host}:{self.port}"
         self.svc = Service(db, self.member_id, self.cfg, address=self.url, version=__version__)
         kw = {"poster": relay_poster} if relay_poster else {}
-        self.relay = Relay(db, self.svc.leases, allow_private=self.cfg.allow_private_webhooks, **kw)
+        self.relay = Relay(db, self.svc.leases, allow_private=self.cfg.allow_private_webhooks,
+                           base_backoff=self.cfg.outbox_backoff_s, **kw)
         self.tracer = Tracer(db, service=f"control-plane/{self.member_id}")
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -192,6 +193,14 @@ class ControlPlane:
         r("POST", "/v1/subscriptions", lambda q: (201, create_subscription(
             self.db, P(q), url=(q.body or {}).get("url", ""), topics=(q.body or {}).get("topics") or ["*"],
             secret_ref=(q.body or {}).get("secret_ref"), allow_private=self.cfg.allow_private_webhooks)))
+        r("POST", "/v1/knowledge", lambda q: (201, knowledge.put(
+            self.db, P(q), kind=(q.body or {}).get("kind", ""), subject=(q.body or {}).get("subject", ""),
+            content=(q.body or {}).get("content"), source=(q.body or {}).get("source", ""),
+            trust=(q.body or {}).get("trust", "untrusted"), provenance=(q.body or {}).get("provenance"),
+            valid_for_s=(q.body or {}).get("valid_for_s"), tenant_id=(q.body or {}).get("tenant_id"))))
+        r("GET", "/v1/knowledge", lambda q: knowledge.query(
+            self.db, P(q), subject=q.q("subject"), kind=q.q("kind"), min_trust=q.q("min_trust", "untrusted"),
+            include_history=q.q("history") == "1", tenant_id=q.q("tenant_id")))
         r("GET", "/v1/dlq", lambda q: svc.dlq(P(q), q.q("status", "OPEN")))
         r("POST", "/v1/dlq/{dl_id}/replay", lambda q: replay_dead_letter(self.db, P(q), int(q.params["dl_id"])))
 
@@ -231,6 +240,8 @@ class ControlPlane:
 
     def _spans(self, q: Request) -> Any:
         p = self.principal(q)
+        if not (p.can("node.self") or p.can("workflow.submit")):
+            raise AuthError(403, "forbidden", "only nodes and submitters may report spans")
         spans = (q.body or {}).get("spans") or []
         self.tracer.ingest(spans[:500], tenant_id=p.tenant_id, service_hint=f"worker/{p.id}")
         return {"accepted": min(len(spans), 500)}
