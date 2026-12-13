@@ -177,12 +177,13 @@ class Service:
     def heartbeat(self, p: Principal, body: dict) -> dict:
         now = time.time()
         with self.db.tx() as c:
-            n = self._node(c, p)
-            status = n["status"]
-            if status == "OFFLINE":
-                status = "ACTIVE"
-            c.execute("UPDATE nodes SET last_heartbeat=?, resources=?, status=? WHERE node_id=?",
-                      (now, dumps(body.get("resources") or {}), status, p.id))
+            self._node(c, p)
+            # Status is changed atomically in the UPDATE (never read-modify-write): a concurrent drain must not be
+            # overwritten by a heartbeat that read the old status (lost update found by CI on PostgreSQL).
+            c.execute("UPDATE nodes SET last_heartbeat=?, resources=?,"
+                      " status=CASE WHEN status='OFFLINE' THEN 'ACTIVE' ELSE status END WHERE node_id=?",
+                      (now, dumps(body.get("resources") or {}), p.id))
+            status = c.execute("SELECT status FROM nodes WHERE node_id=?", (p.id,)).scalar()
         return {"status": status, "server_time": now, "min_worker_version": self.cfg.min_worker_version}
 
     def drain_node(self, p: Principal, node_id: str) -> dict:
