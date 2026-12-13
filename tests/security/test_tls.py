@@ -23,10 +23,14 @@ def _sh(*a, cwd):
 @pytest.fixture(scope="module")
 def pki():
     d = tempfile.mkdtemp(prefix="agent_b_pki_")
+    # RFC 5280-conformant extensions: Python >= 3.13 enables VERIFY_X509_STRICT by default
     _sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem",
-        "-days", "1", "-subj", "/CN=uao-test-ca", cwd=d)
+        "-days", "1", "-subj", "/CN=uao-test-ca", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext", "subjectKeyIdentifier=hash", cwd=d)
     with open(f"{d}/san.ext", "w") as f:
-        f.write("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n")
+        f.write("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n"
+                "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
     for name in ("server", "client"):
         _sh("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr",
             "-subj", f"/CN=uao-{name}", cwd=d)
@@ -34,7 +38,8 @@ def pki():
             "-CAcreateserial", "-out", f"{name}.pem", "-days", "1", "-extfile", "san.ext", cwd=d)
     # a client certificate from a different (untrusted) CA
     _sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "rogue.key", "-out", "rogue.pem",
-        "-days", "1", "-subj", "/CN=rogue", cwd=d)
+        "-days", "1", "-subj", "/CN=rogue", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext", "subjectKeyIdentifier=hash", cwd=d)
     return d
 
 
