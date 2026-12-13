@@ -158,7 +158,7 @@ def test_allowlist_and_interlocks_refuse_without_writing(bed, case):
         plc.set_guard(False)
     elif case == "twin_envelope":
         plc.inject_fault("blocked_valve")  # unknown to the twin; estimated from live pressure
-        time.sleep(0.3)
+        wait_for(lambda: plc.state()["pressure"] >= 2.4, 5, msg="fault visible")
     elif case == "not_allowlisted":
         tag, value = "trip_code", 0
     wid = _write_wf(ppl["operator"], value, tag=tag)
