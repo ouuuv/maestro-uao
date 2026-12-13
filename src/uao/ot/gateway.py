@@ -70,6 +70,12 @@ DEFAULT_INTERLOCKS = [
 ]
 
 
+def _log_safe(value: Any, limit: int = 200) -> str:
+    """Render a (possibly caller-supplied) value for a single log line: no CR/LF, bounded length."""
+    text = str(value).replace("\r", "\\r").replace("\n", "\\n")
+    return text[:limit]
+
+
 class SecretScrubber(logging.Filter):
     def __init__(self, secrets: list[str]):
         super().__init__()
@@ -158,7 +164,8 @@ class OTGateway:
             self._prev_hash = e["hash"]
             with open(self._journal, "a") as f:
                 f.write(json.dumps(e, sort_keys=True) + "\n")
-        log.info("ot %s %s", kind, {k: v for k, v in data.items() if k in ("device", "tag", "value", "result")})
+        summary = " ".join(f"{k}={_log_safe(e.get(k))}" for k in ("device", "tag", "value", "result") if k in e)
+        log.info("ot %s %s", _log_safe(kind), summary)
         return e
 
     def verify_journal(self) -> bool:
@@ -385,7 +392,8 @@ class OTGateway:
 
             def do_GET(self) -> None:
                 if self.path != "/local/status":
-                    return self._send(404, {"error": "not_found"})
+                    self._send(404, {"error": "not_found"})
+                    return
                 vals = {}
                 for d in gw.devices:
                     try:
@@ -397,14 +405,16 @@ class OTGateway:
 
             def do_POST(self) -> None:
                 if not self._auth():
-                    return self._send(401, {"error": "operator_key_required"})
+                    self._send(401, {"error": "operator_key_required"})
+                    return
                 b = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
                 if self.path == "/local/stop":
-                    return self._send(200, gw.local_stop(str(b.get("reason") or "local stop"),
-                                                         str(b.get("operator") or "local")))
-                if self.path == "/local/reset":
-                    return self._send(200, gw.local_reset(str(b.get("operator") or "local")))
-                self._send(404, {"error": "not_found"})
+                    self._send(200, gw.local_stop(str(b.get("reason") or "local stop"),
+                                                  str(b.get("operator") or "local")))
+                elif self.path == "/local/reset":
+                    self._send(200, gw.local_reset(str(b.get("operator") or "local")))
+                else:
+                    self._send(404, {"error": "not_found"})
 
         self.local_srv = ThreadingHTTPServer((host, port), H)
         threading.Thread(target=self.local_srv.serve_forever, daemon=True).start()

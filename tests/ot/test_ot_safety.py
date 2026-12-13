@@ -291,13 +291,16 @@ def test_no_ot_secrets_in_logs_journal_or_state(bed, caplog):
     wid2 = _write_wf(ppl["operator"], 9999)  # refused path also journals
     _approve_dual(bed, ppl, wid2)
     assert _task(bed, wid2)["status"] == "FAILED"
-    logging.getLogger("uao.ot.gateway").info("device password is %s", bed.device_password)  # scrubbed
+    # the gateway's log filter must redact a credential even if code formats one into a record
+    rec = logging.LogRecord("uao.ot.gateway", logging.INFO, __file__, 0, "device credential is %s",
+                            (bed.device_password,), None)
+    assert bed.gateway.scrubber.filter(rec) and bed.device_password not in rec.getMessage()
+    assert "***" in rec.getMessage()
     _local(bed, "/local/stop", {"reason": "test"}, bed.operator_key)
-    texts = [caplog.text, open(bed.gateway._journal).read()]
+    texts = [caplog.text, bed.gateway._journal.read_text()]
     db = bed.cluster.cps[0].db
     for table in ("tasks", "audit", "approvals", "outbox", "nodes", "attempts", "effects", "dead_letters"):
         texts.append(json.dumps([dict(r) for r in db.query(f"SELECT * FROM {table}")], default=str))
     blob = "\n".join(texts)
     for secret in (bed.device_password, bed.grant_key, bed.operator_key):
         assert secret not in blob
-    assert "***" in caplog.text

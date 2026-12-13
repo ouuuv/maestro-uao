@@ -103,7 +103,9 @@ class Intent:
 class Proposer(Protocol):
     """Optional model backend. ``propose`` returns a dict; it is parsed as untrusted data."""
 
-    def propose(self, goal: str, catalogue: dict) -> dict: ...
+    def propose(self, goal: str, catalogue: dict) -> dict:
+        """Return a proposal dict for ``goal``; never trusted, always re-validated."""
+        raise NotImplementedError
 
 
 class StaticProposer:
