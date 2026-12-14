@@ -1,13 +1,38 @@
-import time
 
 import pytest
 
 from uao.distributed.db import Database
 from uao.distributed.migrations import migrate
+from uao.distributed import partitions as partitions_mod
 from uao.distributed.partitions import FencedError, PartitionLeases
 
 
-def test_fencing_rejects_stale_owner(dsn):
+class FakeClock:
+    """Controlled lease clock: lease expiry depends on explicit advances, not on runner speed.
+
+    With a real clock and TTLs of 0.2-0.5 s, a slow CI runner could let a lease expire between
+    ``tick()`` and ``fence()``; the fence then (correctly) rejected the write and the test failed
+    (CI run 49210319007, test (3.13)). Here time only moves when the test says so.
+    """
+
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.now = start
+
+    def time(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = FakeClock()
+    monkeypatch.setattr(partitions_mod, "time", c)
+    return c
+
+
+def test_fencing_rejects_stale_owner(dsn, clock):
     db = Database(dsn)
     migrate(db, partitions=2)
     a = PartitionLeases(Database(dsn), "A", ttl=0.5)
@@ -18,7 +43,7 @@ def test_fencing_rejects_stale_owner(dsn):
     with a.db.tx() as c:
         a.fence(c, 0, kind="test")
     # A "pauses" (no renewals) past its lease; B takes over with a higher epoch
-    time.sleep(0.7)
+    clock.advance(0.7)
     b.tick()
     assert 0 in b.held and b.held[0] == epoch_a + 1
     with pytest.raises(FencedError):
@@ -46,13 +71,13 @@ def test_fair_share_between_members(dsn):
     assert not set(a.held) & set(b.held)
 
 
-def test_decision_log_epochs_monotonic(dsn):
+def test_decision_log_epochs_monotonic(dsn, clock):
     db = Database(dsn)
     migrate(db, partitions=1)
     ms = [PartitionLeases(Database(dsn), m, ttl=0.2) for m in "ABC"]
     for round_ in range(6):
         m = ms[round_ % 3]
-        time.sleep(0.25)
+        clock.advance(0.25)  # the previous owner's 0.2 s lease has expired
         m.tick()
         with m.db.tx() as c:
             m.fence(c, 0, kind="decide")
