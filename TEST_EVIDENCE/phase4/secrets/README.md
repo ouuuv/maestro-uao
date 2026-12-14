@@ -36,3 +36,10 @@
 - المسح حرفي: قيمة مشتقة (base64، مقطعة) يعيدها معالج خبيث لا تُلتقط؛ لا تُمنح أسرار لمعالجات غير موثوقة، والشيفرة غير الموثوقة تعمل في `sandbox.exec` بلا شبكة.
 - لا Vault/KMS (BLK-04)؛ مصدران فقط: ملف خاص ومتغير بيئة مسمى.
 - لا اختبار متعدد المضيفين (BLK-01).
+
+## CI على SHA الـPR
+
+- الـSHA: `b0ebcab68ebafc9aba0a42f37192c18e2fac0944`. بعده عُدّلت أوضاع chmod في الاختبارات فقط لإزالة تنبيهات CodeQL `py/overly-permissive-file` (0o644→0o640، 0o755→0o750). المزود يرفض أي بت للمجموعة/الآخرين (`mode & 0o077`) فلا يضعف الاختبار؛ ويُعاد CI على الـhead الجديد قبل الدمج.
+- [ci run 49250187657](https://github.com/uooouy/maestro-uao/actions/runs/49250187657): integrity، test 3.11/3.12/3.13، distributed-postgres، supply-chain، clean-install، ui-e2e — كلها success (`ci-b0ebcab-pr-run.json`).
+- [codeql run 49250187568](https://github.com/uooouy/maestro-uao/actions/runs/49250187568): التحليل success (`ci-b0ebcab-codeql-run.json`)؛ التنبيهات الأربعة أعلاه عولجت.
+- مستوى الضمان: منفذ + مختبر + CI على SHA؛ مضيف واحد؛ **ليس** staging ولا متعدد المضيفين ولا إنتاج.

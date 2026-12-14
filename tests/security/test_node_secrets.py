@@ -94,11 +94,11 @@ def test_malformed_policy_is_refused(tmp_path, spec, msg):
 
 def test_policy_and_directory_must_be_private(tmp_path):
     pol = _setup(tmp_path, {"db": {"file": "db.txt", **GRANT}}, {"db.txt": _value()})
-    os.chmod(pol, 0o644)
+    os.chmod(pol, 0o640)
     with pytest.raises(SecretPolicyError, match="group/other"):
         SecretProvider(str(pol))
     os.chmod(pol, 0o600)
-    os.chmod(pol.parent, 0o755)
+    os.chmod(pol.parent, 0o750)
     with pytest.raises(SecretPolicyError, match="secrets directory"):
         SecretProvider(str(pol))
     os.chmod(pol.parent, 0o700)
@@ -118,7 +118,7 @@ def test_unsafe_secret_files_are_refused_and_rotation_takes_effect(tmp_path):
                             "loose": {"file": "loose.txt", **GRANT}, "missing": {"file": "missing.txt", **GRANT}},
                  {"db.txt": v1, "loose.txt": _value()})
     os.symlink(outside, pol.parent / "link.txt")
-    os.chmod(pol.parent / "loose.txt", 0o644)
+    os.chmod(pol.parent / "loose.txt", 0o640)
     prov = SecretProvider(str(pol))
     for name, reason in (("link", "unsafe_secret"), ("loose", "unsafe_secret"), ("missing", "unavailable")):
         with pytest.raises(SecretError) as e:
@@ -226,7 +226,7 @@ def test_end_to_end_grant_deny_and_no_leak(cl, tmp_path):
 
 def test_worker_refuses_to_start_with_unsafe_policy(cl, tmp_path):
     pol = _setup(tmp_path, {"db": {"file": "db.txt", **GRANT}}, {"db.txt": _value()})
-    os.chmod(pol, 0o644)
+    os.chmod(pol, 0o640)
     with pytest.raises(SecretPolicyError):
         cl.worker("acme", ["use_secret"], handlers={"use_secret": _leaky}, secrets_policy=str(pol))
 
