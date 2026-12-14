@@ -14,7 +14,7 @@ dependencies = []  # the kernel is pure standard library
 [project.optional-dependencies]
 yaml = ["PyYAML>=6"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6"]
-postgres = ["psycopg[binary]>=3.1"]
+postgres = ["psycopg[binary]>=3.2"]  # 3.2: Connection.notifies(timeout=) (ADR-0024)
 
 [project.scripts]
 uao = "uao.cli:main"

@@ -14,7 +14,9 @@ per-task idempotency key and the ``effects`` ledger. Exactly-once is NOT claimed
 """
 from __future__ import annotations
 
+import functools
 import hashlib
+import threading
 import time
 import uuid
 import zlib
@@ -69,6 +71,19 @@ class Config:
     # refused at submission (fail closed). Loaded from a file by the control plane; never logged.
     ot_grant_key: bytes | None = field(default=None, repr=False)
     ot_grant_ttl_s: float = 120.0
+    # Long-polling lease requests sleep until notified that tasks may have become claimable (ADR-0024) and
+    # re-check at least this often as a safety net (e.g. a lost PostgreSQL notification).
+    lease_recheck_s: float = 0.5
+
+
+def _wakes(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """After a successful call, wake long-polling lease requests: the call may have made tasks claimable."""
+    @functools.wraps(fn)
+    def wrapper(self: "Service", *a: Any, **k: Any) -> Any:
+        out = fn(self, *a, **k)
+        self.notify_ready()
+        return out
+    return wrapper
 
 
 class Service:
@@ -81,6 +96,11 @@ class Service:
         self.native_executors: dict[str, Callable[..., Any]] = {}
         self.native_validators: dict[str, Callable[..., Any]] = {}
         self.part_hooks: list[Callable[[int], Any]] = []
+        # Readiness signal for long-polling lease requests (ADR-0024). ready_broadcast, when set by the control
+        # plane, tells other replicas too (PostgreSQL NOTIFY); local waiters are always woken directly.
+        self._ready_cond = threading.Condition()
+        self._ready_seq = 0
+        self.ready_broadcast: Callable[[], None] | None = None
         self.leases = PartitionLeases(db, member_id, ttl=self.cfg.partition_ttl, address=address, version=version)
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
@@ -447,6 +467,7 @@ class Service:
                                          " FROM attempts WHERE task_id=? ORDER BY id", (task_id,))
         return v
 
+    @_wakes
     def control(self, p: Principal, wid: str, action: str, reason: str = "") -> dict:
         with self.db.tx(lock=True) as c:
             w = c.execute("SELECT * FROM workflows WHERE workflow_id=?" + self.fu, (wid,)).one()
@@ -482,6 +503,28 @@ class Service:
         return {"workflow_id": wid, "status": new}
 
     # ------------------------------------------------------------------ worker task protocol
+    def ready_seq(self) -> int:
+        with self._ready_cond:
+            return self._ready_seq
+
+    def notify_ready(self, *, broadcast: bool = True) -> None:
+        """Tasks may have become claimable: wake local long-polls and, if configured, other replicas."""
+        with self._ready_cond:
+            self._ready_seq += 1
+            self._ready_cond.notify_all()
+        self.metrics["ready_notifications"] = self.metrics.get("ready_notifications", 0) + 1
+        if broadcast and self.ready_broadcast is not None:
+            try:
+                self.ready_broadcast()
+            except Exception:  # best effort: other replicas still re-check every lease_recheck_s
+                self.metrics["ready_broadcast_errors"] = self.metrics.get("ready_broadcast_errors", 0) + 1
+
+    def wait_ready(self, seen: int, timeout: float) -> int:
+        """Block until notify_ready() is called after `seen` was read, or `timeout` elapses."""
+        with self._ready_cond:
+            self._ready_cond.wait_for(lambda: self._ready_seq != seen, timeout=max(0.0, timeout))
+            return self._ready_seq
+
     def claim(self, p: Principal, *, max_tasks: int = 1) -> list[dict]:
         now = time.time()
         with self.db.tx() as c:
@@ -635,6 +678,7 @@ class Service:
         self.metrics["completions"] += 1
         return {"ok": True, "duplicate": False}
 
+    @_wakes
     def fail(self, p: Principal, task_id: str, epoch: int, error: dict) -> dict:
         now = time.time()
         category = str(error.get("category") or "transient")
@@ -685,6 +729,7 @@ class Service:
             r["decisions"] = loads(r["decisions"], [])
         return rows
 
+    @_wakes
     def decide(self, p: Principal, approval_id: str, decision: str, *, command_hash: str | None = None,
                note: str = "") -> dict:
         if decision not in ("approve", "reject"):
@@ -757,6 +802,7 @@ class Service:
                    now + ttl_s if ttl_s else None, reason))
         return {"approval_id": aid, "command_hash": ch}
 
+    @_wakes
     def reconcile(self, p: Principal, task_id: str, outcome: str, note: str = "", output: Any = None) -> dict:
         """Human/operator resolution of a NEEDS_RECONCILIATION task after checking the external system."""
         if outcome not in ("succeeded", "failed", "retry"):
@@ -810,6 +856,8 @@ class Service:
                 self._expire_nodes()
             except FencedError:
                 self.metrics["fenced_rejections"] += 1
+        if stats["workflows"] or stats["recovered"]:
+            self.notify_ready()  # dependencies satisfied, retries due or leases requeued (ADR-0024)
         return stats
 
     def _run_native(self, part: int, batch: int = 50) -> None:
