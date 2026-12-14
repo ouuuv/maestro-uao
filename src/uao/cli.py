@@ -6,6 +6,20 @@
   uao import PATH --actor NAME [--root DIR]
   uao bench [--capabilities N] [--agents N] [--invocations N]
 
+Distributed runtime (UAO-X05-002, ADR-0023)::
+
+  uao control-plane ...        run a control-plane replica   (= python -m uao.distributed.controlplane)
+  uao worker ...               run a worker node             (= python -m uao.distributed.worker)
+  uao backup create|restore|verify --dsn DSN --dir DIR
+  uao health|whoami|cluster    [--cp URL] [--token-file F]
+  uao nodes list|drain         uao workflows submit|list|get|wait|cancel|pause|resume
+  uao tasks get|reconcile      uao approvals list|decide     uao audit list|verify
+  uao dlq list|replay          uao tokens create             uao enrollment create
+  uao quotas set
+
+Admin commands call the control-plane API with the given token (UAO_CP, UAO_TOKEN_FILE); see
+``uao <command> --help`` and docs/INSTALL.md.
+
 A *fleet* file lists capabilities to load at start-up::
 
   {"capabilities": [
@@ -96,9 +110,31 @@ async def _run(args: argparse.Namespace) -> int:
     return 0 if run.status.value == "SUCCEEDED" else 1
 
 
+# Long-running services keep their own argument parsers; ``uao <name> ...`` forwards verbatim.
+DELEGATES = {
+    "control-plane": ("uao.distributed.controlplane", "run a control-plane replica"),
+    "worker": ("uao.distributed.worker", "run a worker node"),
+    "backup": ("uao.distributed.backup", "create, restore or verify a state-store backup"),
+}
+
+
+def _delegate(name: str, rest: list[str]) -> int:
+    mod = importlib.import_module(DELEGATES[name][0])
+    return int(mod.main(rest) or 0)
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser("uao", description="Maestro UAO orchestrator")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in DELEGATES:
+        return _delegate(argv[0], argv[1:])
+    from . import admin_cli
+    ap = argparse.ArgumentParser("uao", description="Maestro UAO orchestrator", allow_abbrev=False,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="services: " + "; ".join(f"uao {k} --help ({v[1]})"
+                                                                 for k, v in DELEGATES.items()))
     sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, (_, help_) in DELEGATES.items():
+        sub.add_parser(name, help=help_, add_help=False)  # listed in --help; handled above
     v = sub.add_parser("validate")
     v.add_argument("manifest")
     s = sub.add_parser("serve")
@@ -119,7 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--capabilities", type=int, default=1_000_000)
     b.add_argument("--agents", type=int, default=1_000_000)
     b.add_argument("--invocations", type=int, default=200_000)
+    admin_cli.add_parsers(sub)
     args = ap.parse_args(argv)
+    if args.cmd in admin_cli.HANDLERS:
+        return admin_cli.run(args)
 
     try:
         if args.cmd == "validate":
