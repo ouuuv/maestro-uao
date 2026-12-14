@@ -29,6 +29,7 @@ jobs:
           python-version: "3.12"
       - run: python tools/roadmap.py check
       - run: python tools/traceability.py
+      - run: python tools/status_log.py check
   distributed-postgres:
     # Distributed runtime, security and recovery suites against a real PostgreSQL service,
     # with bubblewrap installed so quarantine tests run instead of skipping.

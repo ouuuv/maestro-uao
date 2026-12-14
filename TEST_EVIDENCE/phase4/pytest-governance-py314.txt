@@ -1,0 +1,20 @@
+# governance + status-log tests
+commit-base: b899e2b2e3521ac31d44edc66b5713167e043679 (+ UAO-X00-006 changes in this PR)
+host: Linux 6.1.155 x86_64, single host, 2 CPUs; python: Python 3.14.8
+command: pytest -v tests/test_governance.py tests/test_status_log.py
+tests/test_governance.py::test_baseline_zip_digest PASSED                [ 12%]
+tests/test_governance.py::test_roadmap_integrity PASSED                  [ 25%]
+tests/test_governance.py::test_traceability_integrity PASSED             [ 37%]
+tests/test_status_log.py::test_status_log_integrity PASSED               [ 50%]
+tests/test_status_log.py::test_status_log_is_not_empty_and_never_done_without_approver PASSED [ 62%]
+tests/test_status_log.py::test_derivation_rules PASSED                   [ 75%]
+tests/test_status_log.py::test_derivation_never_overrides_human_acceptance PASSED [ 87%]
+tests/test_status_log.py::test_done_requires_approver PASSED             [100%]
+============================== 8 passed in 0.15s ===============================
+
+command: python tools/roadmap.py check; python tools/traceability.py; python tools/status_log.py check
+baseline: 119 items, 14 phases, sha256 ok=True
+baseline cycles (3): UAO-P04-002 -> UAO-P08-005 -> UAO-P04-002; UAO-P08-003 -> UAO-P04-009 -> UAO-P08-003; UAO-P07-006 -> UAO-P11-009 -> UAO-P07-006
+active: 159 items (40 additions), cycles=0
+requirements: 89 PARTIAL=21 PLANNED=8 UNTESTED_GATE=6 VERIFIED=54
+status_log: 58 entries, 58 work ids BLOCKED=1 IN_PROGRESS=24 IN_REVIEW=33; 0 derivable updates pending
