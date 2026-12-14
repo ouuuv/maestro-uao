@@ -224,7 +224,9 @@ def scan_text(path: str, text: str) -> list[dict]:
     return hits
 
 
-def secrets_report(files: list[str] | None = None) -> tuple[list[dict], list[dict]]:
+def scan_repository(files: list[str] | None = None) -> tuple[list[dict], list[dict]]:
+    """Return (findings, suppressed). The raw matched literal never leaves this function: each record
+    carries path, line, kind, the literal's SHA-256 (what the allowlist stores) and a redacted label."""
     allow = json.loads(ALLOWLIST.read_text(encoding="utf-8"))["allow"]
     allowed = {(a["path"], a["sha256"]) for a in allow}  # hashes: the allowlist must not itself match
     findings, suppressed = [], []
@@ -236,8 +238,14 @@ def secrets_report(files: list[str] | None = None) -> tuple[list[dict], list[dic
         if b"\0" in raw[:8192]:
             continue  # binary (e.g. the baseline ZIP)
         for h in scan_text(rel, raw.decode("utf-8", errors="replace")):
-            (suppressed if (h["path"], fingerprint(h["match"])) in allowed else findings).append(h)
+            literal = h.pop("match")
+            rec = dict(h, sha256=fingerprint(literal), match=redact(literal))
+            (suppressed if (rec["path"], rec["sha256"]) in allowed else findings).append(rec)
     return findings, suppressed
+
+
+# Deprecated name kept for compatibility (UAO-X09-005); records no longer contain the raw literal.
+secrets_report = scan_repository
 
 
 def fingerprint(literal: str) -> str:
@@ -271,15 +279,12 @@ def main() -> int:
             Path(args.output).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         print(f"licenses: {len(rows)} distributions, {bad} failing")
         return 1 if bad else 0
-    findings, suppressed = secrets_report()
-    for h in findings:
-        # location and kind only; the redacted fingerprint goes to the JSON report (-o) for allowlisting
+    findings, suppressed = scan_repository()
+    for h in findings:  # location and kind only; the fingerprint is in the JSON report (-o) for allowlisting
         print(f"SECRET {h['kind']} {h['path']}:{h['line']}")
     if args.output:
-        Path(args.output).write_text(json.dumps(
-            {"findings": [dict(h, match=redact(h["match"])) for h in findings],
-             "suppressed": [dict(h, match=redact(h["match"])) for h in suppressed]}, indent=2) + "\n",
-            encoding="utf-8")
+        Path(args.output).write_text(json.dumps({"findings": findings, "suppressed": suppressed}, indent=2) + "\n",
+                                     encoding="utf-8")
     print(f"secrets: {len(findings)} findings, {len(suppressed)} allowlisted test fixtures")
     return 1 if findings else 0
 

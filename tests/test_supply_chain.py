@@ -55,15 +55,18 @@ def test_secret_findings_are_redacted_in_output(tmp_path, monkeypatch):
     f.write_text(f"token={key}\n")
     monkeypatch.setattr(sc, "ROOT", tmp_path)
     monkeypatch.setattr(sc, "ALLOWLIST", ROOT / "tools/secret_allowlist.json")
-    findings, _ = sc.secrets_report(["leak.txt"])
+    findings, _ = sc.scan_repository(["leak.txt"])
     assert len(findings) == 1
     # the same literal under an allowlisted path would still need the exact path+hash pair
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/fixtures").mkdir()
     (tmp_path / "tests/fixtures/proc_tool.py").write_text("x = " + repr("sk-" + "THISSHOULDBEREDACTED123"))
-    findings2, suppressed2 = sc.secrets_report(["tests/fixtures/proc_tool.py"])
+    findings2, suppressed2 = sc.scan_repository(["tests/fixtures/proc_tool.py"])
     assert findings2 == [] and len(suppressed2) == 1
-    red = sc.redact(findings[0]["match"])
+    # the raw literal never leaves the scanner: not in the record, not in its JSON form
+    assert key not in json.dumps(findings) and "Q" * 4 not in json.dumps(findings)
+    assert findings[0]["sha256"] == sc.fingerprint(key)
+    red = sc.redact(key)
     # no substring of the secret beyond its fixed public prefix may appear (CodeQL py/clear-text-logging)
     assert key not in red and key[:6] not in red and "Q" * 4 not in red
     assert red.startswith("sha256:") and red.endswith(f"({len(key)} chars)")
