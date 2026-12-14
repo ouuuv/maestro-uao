@@ -28,27 +28,25 @@ def run_cli(*args, env=None, check_json=True, timeout=60):
 
 @pytest.fixture
 def stack(dsn, tmp_path):
-    procs, logs = [], []
+    procs = []
     tok = tmp_path / "admin.token"
     ready = tmp_path / "cp.url"
-    log = open(tmp_path / "cp.log", "ab")
-    logs.append(log)
-    procs.append(subprocess.Popen([*PY, "control-plane", "--db", dsn, "--port", "0", "--member", "cp-1",
-                                   "--partitions", "4", "--partition-ttl", "2", "--node-ttl", "4",
-                                   "--bootstrap-token-file", str(tok), "--ready-file", str(ready)],
-                                  stdout=log, stderr=log))
+    with open(tmp_path / "cp.log", "ab") as log:  # the child keeps its own descriptor
+        procs.append(subprocess.Popen([*PY, "control-plane", "--db", dsn, "--port", "0", "--member", "cp-1",
+                                       "--partitions", "4", "--partition-ttl", "2", "--node-ttl", "4",
+                                       "--bootstrap-token-file", str(tok), "--ready-file", str(ready)],
+                                      stdout=log, stderr=log))
     url = wait_for(lambda: ready.exists() and ready.read_text(), 30, msg="control plane ready")
     env = {k: v for k, v in os.environ.items() if not k.startswith("UAO_")}
     env.update(UAO_CP=url, UAO_TOKEN_FILE=str(tok))
 
     def start_worker(enroll_file):
         node = tmp_path / "w.node"
-        wlog = open(tmp_path / "w.log", "ab")
-        logs.append(wlog)
-        procs.append(subprocess.Popen([*PY, "worker", "--cp", url, "--state-dir", str(tmp_path / "w-state"),
-                                       "--enroll-token-file", str(enroll_file), "--capabilities", "echo,sleep,fail",
-                                       "--heartbeat", "0.5", "--poll-wait", "0.5", "--ready-file", str(node)],
-                                      stdout=wlog, stderr=wlog))
+        with open(tmp_path / "w.log", "ab") as wlog:
+            procs.append(subprocess.Popen([*PY, "worker", "--cp", url, "--state-dir", str(tmp_path / "w-state"),
+                                           "--enroll-token-file", str(enroll_file), "--capabilities", "echo,sleep,fail",
+                                           "--heartbeat", "0.5", "--poll-wait", "0.5", "--ready-file", str(node)],
+                                          stdout=wlog, stderr=wlog))
         return wait_for(lambda: node.exists() and node.read_text(), 30, msg="worker ready")
 
     yield {"url": url, "env": env, "tmp": tmp_path, "dsn": dsn, "start_worker": start_worker}
@@ -59,8 +57,6 @@ def stack(dsn, tmp_path):
             p.wait(10)
         except subprocess.TimeoutExpired:
             p.kill()
-    for f in logs:
-        f.close()
 
 
 def test_cli_runs_and_administers_the_cluster(stack):
