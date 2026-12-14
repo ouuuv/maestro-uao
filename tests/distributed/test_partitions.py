@@ -1,4 +1,3 @@
-
 import pytest
 
 from uao.distributed.db import Database
