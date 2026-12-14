@@ -1,0 +1,2197 @@
+{
+ "benchmark": "uao-load",
+ "work_id": "UAO-X10-003",
+ "environment": {
+  "python": "3.14.8",
+  "platform": "Linux-6.1.155-x86_64-with-glibc2.43",
+  "machine": "x86_64",
+  "cpus": 2,
+  "mem_gb": 7.8,
+  "backend": "postgresql",
+  "hosts": 1,
+  "topology": "1 control-plane process(es) + 2 worker process(es) x concurrency 8, client and DB on the same host",
+  "commit": "3c425c1458e085d528513cffdbd9f9203559be74"
+ },
+ "params": {
+  "rates": "10",
+  "duration": 30.0,
+  "work_s": 0.05,
+  "replicas": 1,
+  "workers": 2,
+  "concurrency": 8,
+  "partitions": 8,
+  "task_timeout": 5.0,
+  "drain_timeout": 120.0,
+  "kill_worker_step": 0
+ },
+ "steps": [
+  {
+   "offered_rate_wf_s": 10.0,
+   "duration_s": 30.0,
+   "submitted": 300,
+   "submit_errors": 0,
+   "submit_error_samples": [],
+   "statuses": {
+    "SUCCEEDED": 300
+   },
+   "not_terminal_after_drain": 0,
+   "throughput_wf_s": 9.81,
+   "submit": {
+    "n": 300,
+    "p50_ms": 8.93,
+    "p95_ms": 23.48,
+    "p99_ms": 29.07,
+    "max_ms": 37.03,
+    "mean_ms": 11.38
+   },
+   "e2e": {
+    "n": 300,
+    "p50_ms": 492.32,
+    "p95_ms": 616.02,
+    "p99_ms": 645.1,
+    "max_ms": 662.26,
+    "mean_ms": 491.94
+   },
+   "orchestration_overhead": {
+    "n": 300,
+    "p50_ms": 442.32,
+    "p95_ms": 566.02,
+    "p99_ms": 595.1,
+    "max_ms": 612.26,
+    "mean_ms": 441.94
+   },
+   "dispatch_wait": {
+    "n": 300,
+    "p50_ms": 166.07,
+    "p95_ms": 304.0,
+    "p99_ms": 324.6,
+    "max_ms": 332.68,
+    "mean_ms": 170.48
+   },
+   "dependency_handoff": {
+    "n": 300,
+    "p50_ms": 206.66,
+    "p95_ms": 230.68,
+    "p99_ms": 236.07,
+    "max_ms": 246.53,
+    "mean_ms": 205.47
+   },
+   "samples": [
+    {
+     "wf": "wf_7ee4ecb57f5648689921514499da4f3a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4775,
+     "dispatch_s": 0.1292,
+     "handoff_s": 0.208
+    },
+    {
+     "wf": "wf_f17817437c974163898f7f7290dd1f3e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3736,
+     "dispatch_s": 0.0553,
+     "handoff_s": 0.2028
+    },
+    {
+     "wf": "wf_f9633c0bc11a458bbb76d57204af8a95",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4608,
+     "dispatch_s": 0.1553,
+     "handoff_s": 0.2128
+    },
+    {
+     "wf": "wf_a0bf6dfb28e64a1fabbc05e99411f9af",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3638,
+     "dispatch_s": 0.0367,
+     "handoff_s": 0.1886
+    },
+    {
+     "wf": "wf_4a1c0d54707d43bab999b6fb77caf9c9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4342,
+     "dispatch_s": 0.1192,
+     "handoff_s": 0.2095
+    },
+    {
+     "wf": "wf_2b6efee4a8864ea99617c38739ddd2fe",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.364,
+     "dispatch_s": 0.028,
+     "handoff_s": 0.2164
+    },
+    {
+     "wf": "wf_35db8819b19d43ca85776c31e58b961a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5465,
+     "dispatch_s": 0.2283,
+     "handoff_s": 0.2298
+    },
+    {
+     "wf": "wf_becafb90088b4bf9baa7cf8c914592a8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3678,
+     "dispatch_s": 0.0454,
+     "handoff_s": 0.1864
+    },
+    {
+     "wf": "wf_30c4ed2a41994cdea0faee9f016bdc62",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4505,
+     "dispatch_s": 0.1354,
+     "handoff_s": 0.199
+    },
+    {
+     "wf": "wf_63fc79f70486451abb8839e4a28becc8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5051,
+     "dispatch_s": 0.2196,
+     "handoff_s": 0.1886
+    },
+    {
+     "wf": "wf_d834d62101064eecad0b0648644f3779",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5279,
+     "dispatch_s": 0.2376,
+     "handoff_s": 0.2032
+    },
+    {
+     "wf": "wf_a921b77f044547739a1cf5a8832fb9c9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5171,
+     "dispatch_s": 0.2191,
+     "handoff_s": 0.198
+    },
+    {
+     "wf": "wf_423bfcd334f3466d9389d5c988409bfb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4551,
+     "dispatch_s": 0.1447,
+     "handoff_s": 0.1935
+    },
+    {
+     "wf": "wf_134d13fbcd534944ae94c17d597b59a1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4387,
+     "dispatch_s": 0.1012,
+     "handoff_s": 0.2188
+    },
+    {
+     "wf": "wf_b041eb9440bd4482907c1f0a8f318081",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5386,
+     "dispatch_s": 0.236,
+     "handoff_s": 0.2099
+    },
+    {
+     "wf": "wf_97afd62b602a4a7285d07fbed2505bf1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5902,
+     "dispatch_s": 0.2852,
+     "handoff_s": 0.2174
+    },
+    {
+     "wf": "wf_9e2ae9fbb1e54360ab0d45e689e07204",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.343,
+     "dispatch_s": 0.0192,
+     "handoff_s": 0.2122
+    },
+    {
+     "wf": "wf_db513f2d25aa433981f468a1bc77e222",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4281,
+     "dispatch_s": 0.0907,
+     "handoff_s": 0.2086
+    },
+    {
+     "wf": "wf_5bb379a4a8024b33ab69ad259a23bb2e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5816,
+     "dispatch_s": 0.2765,
+     "handoff_s": 0.2172
+    },
+    {
+     "wf": "wf_4eb32b8ca5424661a9ce46b3471db664",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4293,
+     "dispatch_s": 0.1248,
+     "handoff_s": 0.1966
+    },
+    {
+     "wf": "wf_ef9fb2f916aa49d1a9629bf5e599e5c7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4221,
+     "dispatch_s": 0.0992,
+     "handoff_s": 0.1694
+    },
+    {
+     "wf": "wf_8a97d7393eb54c468a49c7566a1acc70",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5216,
+     "dispatch_s": 0.1861,
+     "handoff_s": 0.2282
+    },
+    {
+     "wf": "wf_dcd5fb9f8ca74e8ca37b39f4099e2a71",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.605,
+     "dispatch_s": 0.2854,
+     "handoff_s": 0.2354
+    },
+    {
+     "wf": "wf_954c648796b94a71969a6c26d1f15632",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5306,
+     "dispatch_s": 0.1943,
+     "handoff_s": 0.2063
+    },
+    {
+     "wf": "wf_13f00f5b0dd347ca91ff93094ae33e5d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5735,
+     "dispatch_s": 0.2859,
+     "handoff_s": 0.1583
+    },
+    {
+     "wf": "wf_5baf4edf7d3e47e3b693b25f51515c17",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4227,
+     "dispatch_s": 0.0938,
+     "handoff_s": 0.1997
+    },
+    {
+     "wf": "wf_4e876fea18fb48b4a5d58831535095d6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5159,
+     "dispatch_s": 0.2006,
+     "handoff_s": 0.1828
+    },
+    {
+     "wf": "wf_798b209610e34a3c96cc8a1f5a09e482",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4916,
+     "dispatch_s": 0.1933,
+     "handoff_s": 0.1803
+    },
+    {
+     "wf": "wf_fb9d6e5ca9794798a1a566c78d9d8ab3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4219,
+     "dispatch_s": 0.0927,
+     "handoff_s": 0.1878
+    },
+    {
+     "wf": "wf_a425d9c3dd6848fc8310dcd63b7f6159",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5121,
+     "dispatch_s": 0.1859,
+     "handoff_s": 0.2022
+    },
+    {
+     "wf": "wf_0b04eac993b34d91a0753f38ee9c99e6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5967,
+     "dispatch_s": 0.275,
+     "handoff_s": 0.1988
+    },
+    {
+     "wf": "wf_901b8d71bfbe47b9888daa944de51f52",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.514,
+     "dispatch_s": 0.1713,
+     "handoff_s": 0.2212
+    },
+    {
+     "wf": "wf_ce1d206155e34bae975e06f2a19040eb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4337,
+     "dispatch_s": 0.0928,
+     "handoff_s": 0.2244
+    },
+    {
+     "wf": "wf_c8851f1a87514a1e8776d5db4be8969e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.497,
+     "dispatch_s": 0.1656,
+     "handoff_s": 0.2327
+    },
+    {
+     "wf": "wf_19e60aa123674648af79190a34e8dc64",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.616,
+     "dispatch_s": 0.2584,
+     "handoff_s": 0.2113
+    },
+    {
+     "wf": "wf_e3d9164f60994cf4ab34d12fbef5df16",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4404,
+     "dispatch_s": 0.0646,
+     "handoff_s": 0.2236
+    },
+    {
+     "wf": "wf_faed997de3f84d7c97249994cf392309",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5994,
+     "dispatch_s": 0.2813,
+     "handoff_s": 0.2187
+    },
+    {
+     "wf": "wf_5d69ebe127494bffa53a4cab091a8f2a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5239,
+     "dispatch_s": 0.1901,
+     "handoff_s": 0.2088
+    },
+    {
+     "wf": "wf_dc1ad24e1370421daf0d771ca0ea3df3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5733,
+     "dispatch_s": 0.2569,
+     "handoff_s": 0.2282
+    },
+    {
+     "wf": "wf_279b1cfdb47b43aba09c437bee7d72f5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4418,
+     "dispatch_s": 0.0712,
+     "handoff_s": 0.2152
+    },
+    {
+     "wf": "wf_37e3496f04ee45058c5dde823db90c47",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4289,
+     "dispatch_s": 0.092,
+     "handoff_s": 0.2091
+    },
+    {
+     "wf": "wf_642f7744286c4376a78ebb751b245869",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6329,
+     "dispatch_s": 0.3081,
+     "handoff_s": 0.1924
+    },
+    {
+     "wf": "wf_4be0c42182c243d1b99f218991368792",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4271,
+     "dispatch_s": 0.11,
+     "handoff_s": 0.2021
+    },
+    {
+     "wf": "wf_9a8dab98d2d2406c8a1308093419512b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6077,
+     "dispatch_s": 0.2626,
+     "handoff_s": 0.1964
+    },
+    {
+     "wf": "wf_60345a658ceb4c5da65ee51e54fde357",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.532,
+     "dispatch_s": 0.1709,
+     "handoff_s": 0.2307
+    },
+    {
+     "wf": "wf_48106d70e4f64186a1f2257a96420368",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5075,
+     "dispatch_s": 0.2116,
+     "handoff_s": 0.1828
+    },
+    {
+     "wf": "wf_d006f968bdc2426793965ac97bcf55eb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5141,
+     "dispatch_s": 0.1498,
+     "handoff_s": 0.2229
+    },
+    {
+     "wf": "wf_61855c268ea24fabb2ac0a5effc579a7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4081,
+     "dispatch_s": 0.1008,
+     "handoff_s": 0.1915
+    },
+    {
+     "wf": "wf_62201b154ce64b97b960771affcc823c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6032,
+     "dispatch_s": 0.2917,
+     "handoff_s": 0.2081
+    },
+    {
+     "wf": "wf_c5704e91f5eb488a8b1152eee212bd34",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4888,
+     "dispatch_s": 0.1605,
+     "handoff_s": 0.2212
+    },
+    {
+     "wf": "wf_7d5e3eecc61549f5918c47e660f75de6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3838,
+     "dispatch_s": 0.0603,
+     "handoff_s": 0.2095
+    },
+    {
+     "wf": "wf_71c0d4bea6fb43ef811076023a9adb79",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4882,
+     "dispatch_s": 0.2023,
+     "handoff_s": 0.1818
+    },
+    {
+     "wf": "wf_f10a80533f75494ba84396b5a68fd57b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5256,
+     "dispatch_s": 0.196,
+     "handoff_s": 0.1953
+    },
+    {
+     "wf": "wf_36b87ed4e2104f86a4a355047157c1bd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3971,
+     "dispatch_s": 0.0971,
+     "handoff_s": 0.1867
+    },
+    {
+     "wf": "wf_846c761e539f4ac48f4bb104488bb4ff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6137,
+     "dispatch_s": 0.2886,
+     "handoff_s": 0.2029
+    },
+    {
+     "wf": "wf_810c2d2c435849cc99b79cee2ea7db59",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5757,
+     "dispatch_s": 0.2459,
+     "handoff_s": 0.234
+    },
+    {
+     "wf": "wf_81c6a2e150334838ba61d8e3898375b3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3924,
+     "dispatch_s": 0.0863,
+     "handoff_s": 0.1935
+    },
+    {
+     "wf": "wf_d4250369b78f4d7cb23ca84287187d0c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5732,
+     "dispatch_s": 0.2761,
+     "handoff_s": 0.2037
+    },
+    {
+     "wf": "wf_75f714acb90d4a18bd86a8e4df10a47e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.401,
+     "dispatch_s": 0.0499,
+     "handoff_s": 0.2151
+    },
+    {
+     "wf": "wf_e3fa03ff97634a0b8c3f221e27d86a3f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5124,
+     "dispatch_s": 0.189,
+     "handoff_s": 0.1866
+    },
+    {
+     "wf": "wf_60cc21954f7a4dc1b957fdcc30661189",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3654,
+     "dispatch_s": 0.0662,
+     "handoff_s": 0.178
+    },
+    {
+     "wf": "wf_2628ffe06ce149de8d368ae93877ee8f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.568,
+     "dispatch_s": 0.2534,
+     "handoff_s": 0.2024
+    },
+    {
+     "wf": "wf_74229cab0d30401fa85611d0c2f525e7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3941,
+     "dispatch_s": 0.0761,
+     "handoff_s": 0.1935
+    },
+    {
+     "wf": "wf_03c279bd81e544c8a9339405ee467bea",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4715,
+     "dispatch_s": 0.1656,
+     "handoff_s": 0.1874
+    },
+    {
+     "wf": "wf_49ee1e1c306b46ff961818bba5986aec",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4526,
+     "dispatch_s": 0.1486,
+     "handoff_s": 0.1887
+    },
+    {
+     "wf": "wf_448876b0d8284e52b2f7e4b365919acd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4868,
+     "dispatch_s": 0.1762,
+     "handoff_s": 0.2009
+    },
+    {
+     "wf": "wf_8e73b442caf7420c99c8c8d8e172a30d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6623,
+     "dispatch_s": 0.3224,
+     "handoff_s": 0.2372
+    },
+    {
+     "wf": "wf_458eb941376e4117adfe74a0b5866369",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5359,
+     "dispatch_s": 0.2558,
+     "handoff_s": 0.1966
+    },
+    {
+     "wf": "wf_c5433e3b6a844a01b4788c7cdd4d9644",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5684,
+     "dispatch_s": 0.254,
+     "handoff_s": 0.2278
+    },
+    {
+     "wf": "wf_8106f98c06be4e76baba3c39089925b5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4764,
+     "dispatch_s": 0.1443,
+     "handoff_s": 0.2021
+    },
+    {
+     "wf": "wf_8ab6fef5ea114de4b55529c4324524b6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5323,
+     "dispatch_s": 0.2476,
+     "handoff_s": 0.1988
+    },
+    {
+     "wf": "wf_7a27b102f4a04485b86db0bdea9a00e3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3665,
+     "dispatch_s": 0.044,
+     "handoff_s": 0.2104
+    },
+    {
+     "wf": "wf_a35a53ee05924759b345d463b75fbac8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4458,
+     "dispatch_s": 0.1369,
+     "handoff_s": 0.2192
+    },
+    {
+     "wf": "wf_1411e9ab58624f8f9689d2685f43a068",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5602,
+     "dispatch_s": 0.2375,
+     "handoff_s": 0.2092
+    },
+    {
+     "wf": "wf_749a7c28631b47da810d513d83aa6808",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.548,
+     "dispatch_s": 0.2396,
+     "handoff_s": 0.1941
+    },
+    {
+     "wf": "wf_552a9d67ece04ed884491f9ce6c5f482",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3599,
+     "dispatch_s": 0.0472,
+     "handoff_s": 0.1936
+    },
+    {
+     "wf": "wf_74bfd0343772483f98d2be633475160a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4859,
+     "dispatch_s": 0.1441,
+     "handoff_s": 0.2188
+    },
+    {
+     "wf": "wf_99488583c65045d39b1a345b02afaa11",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3716,
+     "dispatch_s": 0.043,
+     "handoff_s": 0.2085
+    },
+    {
+     "wf": "wf_0bf416fecd3f44bbac6cc130b846d2ba",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.543,
+     "dispatch_s": 0.2243,
+     "handoff_s": 0.2129
+    },
+    {
+     "wf": "wf_a58a53bc98b84e458443f3eafb161a02",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4686,
+     "dispatch_s": 0.1538,
+     "handoff_s": 0.1918
+    },
+    {
+     "wf": "wf_550a0799a75a4258b2f65ad1705bf953",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5534,
+     "dispatch_s": 0.2088,
+     "handoff_s": 0.2274
+    },
+    {
+     "wf": "wf_e67d69a81e5747d58ad04fb130eb5712",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3864,
+     "dispatch_s": 0.0501,
+     "handoff_s": 0.2187
+    },
+    {
+     "wf": "wf_2352b33a16784a1ba9076b28b57347cf",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5471,
+     "dispatch_s": 0.229,
+     "handoff_s": 0.2316
+    },
+    {
+     "wf": "wf_114ddf7f15ef4c058e76095fdbba6403",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6451,
+     "dispatch_s": 0.329,
+     "handoff_s": 0.2332
+    },
+    {
+     "wf": "wf_fbf17026797b4595b926a6de4da2df1e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.464,
+     "dispatch_s": 0.1281,
+     "handoff_s": 0.214
+    },
+    {
+     "wf": "wf_ef92395fcd3d45c7954f3e89e320ca41",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3306,
+     "dispatch_s": 0.0202,
+     "handoff_s": 0.2218
+    },
+    {
+     "wf": "wf_a264dde8b2d646629219a9d692479a29",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5327,
+     "dispatch_s": 0.2172,
+     "handoff_s": 0.2222
+    },
+    {
+     "wf": "wf_cf236bfc9df34839a59b9222db521232",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5805,
+     "dispatch_s": 0.2528,
+     "handoff_s": 0.2111
+    },
+    {
+     "wf": "wf_b89d09fe3b174f0db4b3d319721e372b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.457,
+     "dispatch_s": 0.1233,
+     "handoff_s": 0.2058
+    },
+    {
+     "wf": "wf_ddc93cd337124ed4af3fb0afc1aabb48",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3645,
+     "dispatch_s": 0.0233,
+     "handoff_s": 0.2094
+    },
+    {
+     "wf": "wf_f7680703ef3442b2b6c8fe6f8df09939",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4642,
+     "dispatch_s": 0.1288,
+     "handoff_s": 0.2214
+    },
+    {
+     "wf": "wf_73f67dd6acc44736a192dbd4e49ac207",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5345,
+     "dispatch_s": 0.2509,
+     "handoff_s": 0.1796
+    },
+    {
+     "wf": "wf_fd458b3cde264f239a0ad0fdc947b476",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3682,
+     "dispatch_s": 0.0517,
+     "handoff_s": 0.2077
+    },
+    {
+     "wf": "wf_2336900dc2604ab8879379a9ac51261c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5384,
+     "dispatch_s": 0.2327,
+     "handoff_s": 0.2091
+    },
+    {
+     "wf": "wf_ba9b2a97335242f48c9ed128c1321350",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5552,
+     "dispatch_s": 0.2427,
+     "handoff_s": 0.2246
+    },
+    {
+     "wf": "wf_1cee7e0c6db94b84812ace9e84d4691c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5418,
+     "dispatch_s": 0.2402,
+     "handoff_s": 0.176
+    },
+    {
+     "wf": "wf_75a526a6539a465cb0cfc1c6051108aa",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4605,
+     "dispatch_s": 0.1517,
+     "handoff_s": 0.2028
+    },
+    {
+     "wf": "wf_d1815d188c6b45b79d323a532fc8205a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4639,
+     "dispatch_s": 0.1425,
+     "handoff_s": 0.2174
+    },
+    {
+     "wf": "wf_ac38f2a07ddc46feae8bc1411d890cfb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4217,
+     "dispatch_s": 0.1396,
+     "handoff_s": 0.1989
+    },
+    {
+     "wf": "wf_c527bcc89e9b4724b17bee18e512a219",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5569,
+     "dispatch_s": 0.233,
+     "handoff_s": 0.1989
+    },
+    {
+     "wf": "wf_504774af4f614372b8004f7bba4b5875",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3592,
+     "dispatch_s": 0.0393,
+     "handoff_s": 0.1979
+    },
+    {
+     "wf": "wf_1b1dc4eed3094f17a82c2058becfdf62",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4674,
+     "dispatch_s": 0.1326,
+     "handoff_s": 0.2032
+    },
+    {
+     "wf": "wf_3530962a71ba49969d5b2eb4673bd79c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3783,
+     "dispatch_s": 0.033,
+     "handoff_s": 0.1923
+    },
+    {
+     "wf": "wf_e8f1b2db27584d1fb16d1a1fcad04761",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.453,
+     "dispatch_s": 0.1334,
+     "handoff_s": 0.2012
+    },
+    {
+     "wf": "wf_15c42c3bf7364ae5b34c890a614170ad",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6417,
+     "dispatch_s": 0.3327,
+     "handoff_s": 0.2108
+    },
+    {
+     "wf": "wf_a24ffd3aa29848238fa362fb796259b3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5164,
+     "dispatch_s": 0.2173,
+     "handoff_s": 0.2073
+    },
+    {
+     "wf": "wf_13f441c05c8b4c69adf3b58c5ba63ece",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4635,
+     "dispatch_s": 0.1177,
+     "handoff_s": 0.1735
+    },
+    {
+     "wf": "wf_2a41840612d7472b8a7fd17a76b42e9f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.649,
+     "dispatch_s": 0.3177,
+     "handoff_s": 0.2166
+    },
+    {
+     "wf": "wf_94fe13c36860402cb025b3bda84ca187",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6144,
+     "dispatch_s": 0.3173,
+     "handoff_s": 0.2034
+    },
+    {
+     "wf": "wf_c80903f1a0af478482f35e54fe063343",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5226,
+     "dispatch_s": 0.1877,
+     "handoff_s": 0.2131
+    },
+    {
+     "wf": "wf_906d925bbe6f40cb971ce8d523ea4453",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4235,
+     "dispatch_s": 0.1159,
+     "handoff_s": 0.1942
+    },
+    {
+     "wf": "wf_25609f53d1a34532ab00ff572d0523f9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5472,
+     "dispatch_s": 0.2156,
+     "handoff_s": 0.1917
+    },
+    {
+     "wf": "wf_6f3ea57107be42c3a493cc91c690f285",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5929,
+     "dispatch_s": 0.28,
+     "handoff_s": 0.2255
+    },
+    {
+     "wf": "wf_db34ff7447834fdd93bd3618e9d19378",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5798,
+     "dispatch_s": 0.2598,
+     "handoff_s": 0.2058
+    },
+    {
+     "wf": "wf_d78d361db54045eea96559086d29b24a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4257,
+     "dispatch_s": 0.094,
+     "handoff_s": 0.1963
+    },
+    {
+     "wf": "wf_d5ed6dd8bc56410eb4b3059609405f23",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4296,
+     "dispatch_s": 0.1238,
+     "handoff_s": 0.197
+    },
+    {
+     "wf": "wf_920078f8e56c4dfdb3ab55dc330ccff3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5074,
+     "dispatch_s": 0.2201,
+     "handoff_s": 0.1667
+    },
+    {
+     "wf": "wf_25cb188a6cb04d8ca2178fcd2117c0e6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6388,
+     "dispatch_s": 0.2903,
+     "handoff_s": 0.2157
+    },
+    {
+     "wf": "wf_d2bebb35e1c848aa946b3989168b1f46",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4639,
+     "dispatch_s": 0.1245,
+     "handoff_s": 0.2007
+    },
+    {
+     "wf": "wf_1b42ae3f582945239870bb882ca02991",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5844,
+     "dispatch_s": 0.2568,
+     "handoff_s": 0.2211
+    },
+    {
+     "wf": "wf_9324de0663da449c918944c338502ca5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5223,
+     "dispatch_s": 0.1824,
+     "handoff_s": 0.2179
+    },
+    {
+     "wf": "wf_8ecd5a35c05b47f5b1614f6951be2966",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4299,
+     "dispatch_s": 0.0976,
+     "handoff_s": 0.2282
+    },
+    {
+     "wf": "wf_25d145c4017349a5a3741618e113b592",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5057,
+     "dispatch_s": 0.1661,
+     "handoff_s": 0.2323
+    },
+    {
+     "wf": "wf_fc478ba91ac747669718f3d69eacebec",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5683,
+     "dispatch_s": 0.2529,
+     "handoff_s": 0.2271
+    },
+    {
+     "wf": "wf_66f9c7ed768a45769fe3546837237b1c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5313,
+     "dispatch_s": 0.1928,
+     "handoff_s": 0.207
+    },
+    {
+     "wf": "wf_d22c4eedf6f7431593354ba38d832164",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.581,
+     "dispatch_s": 0.28,
+     "handoff_s": 0.1895
+    },
+    {
+     "wf": "wf_273d07a121c247b0b7e8df59523e098e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6191,
+     "dispatch_s": 0.2653,
+     "handoff_s": 0.2295
+    },
+    {
+     "wf": "wf_19bec648dedb426b96e2b51331aabb9c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4167,
+     "dispatch_s": 0.0925,
+     "handoff_s": 0.1977
+    },
+    {
+     "wf": "wf_12f1824b8016469abdd72072104a5bfa",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.581,
+     "dispatch_s": 0.2721,
+     "handoff_s": 0.1995
+    },
+    {
+     "wf": "wf_516c9428aa9548e1acdf1227f45e513c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5697,
+     "dispatch_s": 0.2705,
+     "handoff_s": 0.1753
+    },
+    {
+     "wf": "wf_f3477c46e29c42eebeb5606242a1f6d9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4233,
+     "dispatch_s": 0.0872,
+     "handoff_s": 0.1904
+    },
+    {
+     "wf": "wf_8a0bffcaeb4c4d908b389c54ae04d1ab",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4566,
+     "dispatch_s": 0.0758,
+     "handoff_s": 0.2465
+    },
+    {
+     "wf": "wf_cb02f63818054711bd0490c26b588f4d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4936,
+     "dispatch_s": 0.184,
+     "handoff_s": 0.195
+    },
+    {
+     "wf": "wf_c1816517cf334a799404131b95725ccd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5486,
+     "dispatch_s": 0.1767,
+     "handoff_s": 0.2361
+    },
+    {
+     "wf": "wf_9345dec337fc427184991b7d769d9473",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5131,
+     "dispatch_s": 0.1881,
+     "handoff_s": 0.1883
+    },
+    {
+     "wf": "wf_a254df2a86fa4971a82917d321956834",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5103,
+     "dispatch_s": 0.1849,
+     "handoff_s": 0.1919
+    },
+    {
+     "wf": "wf_8e28c7d7f0374e30afa4cc3d50dc8d71",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3978,
+     "dispatch_s": 0.0838,
+     "handoff_s": 0.1826
+    },
+    {
+     "wf": "wf_82906bd4ab874d4f96f1ea61cc3b94e6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3807,
+     "dispatch_s": 0.0822,
+     "handoff_s": 0.1869
+    },
+    {
+     "wf": "wf_8da4cc34e80e4682ba2c93b5013ba3b8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5746,
+     "dispatch_s": 0.2879,
+     "handoff_s": 0.1736
+    },
+    {
+     "wf": "wf_283718900896402f83f493b2a65087dc",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4006,
+     "dispatch_s": 0.0967,
+     "handoff_s": 0.1832
+    },
+    {
+     "wf": "wf_fc6f55ae23c24f30b92d2aec09f6804d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5117,
+     "dispatch_s": 0.1971,
+     "handoff_s": 0.1932
+    },
+    {
+     "wf": "wf_4c98f18f7f8a47d68c69fccfab272b3c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5604,
+     "dispatch_s": 0.2616,
+     "handoff_s": 0.1771
+    },
+    {
+     "wf": "wf_ec01c348b30047008c0b9bc26e215679",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3709,
+     "dispatch_s": 0.0658,
+     "handoff_s": 0.1898
+    },
+    {
+     "wf": "wf_44cb2d04d174442ba1a279636c815058",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.55,
+     "dispatch_s": 0.2335,
+     "handoff_s": 0.2246
+    },
+    {
+     "wf": "wf_18544558b2354151b74cbd9283a3dc60",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4531,
+     "dispatch_s": 0.1669,
+     "handoff_s": 0.2001
+    },
+    {
+     "wf": "wf_d64ca3cac65340c1bd536a0546f4059d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5286,
+     "dispatch_s": 0.2202,
+     "handoff_s": 0.2242
+    },
+    {
+     "wf": "wf_9ac19f67fe31497db97ecd58370098eb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5405,
+     "dispatch_s": 0.214,
+     "handoff_s": 0.2242
+    },
+    {
+     "wf": "wf_5bc5c01d544346f7b783ed77d2170553",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.448,
+     "dispatch_s": 0.1278,
+     "handoff_s": 0.2113
+    },
+    {
+     "wf": "wf_d32ad4b9fddf4714919b8be593897c6c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3779,
+     "dispatch_s": 0.0331,
+     "handoff_s": 0.2006
+    },
+    {
+     "wf": "wf_5f697625efb04f31a63afc329de92007",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4688,
+     "dispatch_s": 0.133,
+     "handoff_s": 0.2114
+    },
+    {
+     "wf": "wf_436f0e2a23c54137912cc253c9659667",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3602,
+     "dispatch_s": 0.0286,
+     "handoff_s": 0.2002
+    },
+    {
+     "wf": "wf_49ded16fbfc84d94b13f18d7d5d7701b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3454,
+     "dispatch_s": 0.0317,
+     "handoff_s": 0.2054
+    },
+    {
+     "wf": "wf_c2ac840245694cb08a7c6c8cb11f11d5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4243,
+     "dispatch_s": 0.1187,
+     "handoff_s": 0.2135
+    },
+    {
+     "wf": "wf_54a434cbf18d4cd393b002d364d26cb3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3525,
+     "dispatch_s": 0.0195,
+     "handoff_s": 0.215
+    },
+    {
+     "wf": "wf_cd24614663394b0db33335ac279188b8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4671,
+     "dispatch_s": 0.1321,
+     "handoff_s": 0.2134
+    },
+    {
+     "wf": "wf_d691d7543ec34636bb3b267e049363fd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.579,
+     "dispatch_s": 0.2334,
+     "handoff_s": 0.2288
+    },
+    {
+     "wf": "wf_347080d4e30843fe8621ebc34a4ff6fe",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5392,
+     "dispatch_s": 0.227,
+     "handoff_s": 0.2004
+    },
+    {
+     "wf": "wf_2d2799af1cee4613894f820279418560",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5281,
+     "dispatch_s": 0.211,
+     "handoff_s": 0.2056
+    },
+    {
+     "wf": "wf_7eeb53405cd648b58ad16994ca5eb51f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4335,
+     "dispatch_s": 0.1215,
+     "handoff_s": 0.2074
+    },
+    {
+     "wf": "wf_4d0c08b5ec65449c86fbc1169ddf5148",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4442,
+     "dispatch_s": 0.123,
+     "handoff_s": 0.1868
+    },
+    {
+     "wf": "wf_ba0cfe4d2dcd4d238e17dea904b0a455",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6152,
+     "dispatch_s": 0.306,
+     "handoff_s": 0.2219
+    },
+    {
+     "wf": "wf_a907d99975cd4bfd94347cc280c1a214",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5231,
+     "dispatch_s": 0.2214,
+     "handoff_s": 0.2147
+    },
+    {
+     "wf": "wf_8b369c448b4244c2a547d0ed538cf1ee",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4446,
+     "dispatch_s": 0.1137,
+     "handoff_s": 0.1967
+    },
+    {
+     "wf": "wf_406124dc23734a88b7e59fc359033511",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.432,
+     "dispatch_s": 0.127,
+     "handoff_s": 0.1913
+    },
+    {
+     "wf": "wf_0158b37633d3414bbbf0c9280b360094",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4476,
+     "dispatch_s": 0.113,
+     "handoff_s": 0.2097
+    },
+    {
+     "wf": "wf_fc06e26bdc504bf9ad93b545922951bd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6136,
+     "dispatch_s": 0.2917,
+     "handoff_s": 0.2208
+    },
+    {
+     "wf": "wf_f11b7941896b45b9bfb7e9a72624b58d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5351,
+     "dispatch_s": 0.2232,
+     "handoff_s": 0.1996
+    },
+    {
+     "wf": "wf_91e499ecfd124d32bf999b91d4944de5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6161,
+     "dispatch_s": 0.3121,
+     "handoff_s": 0.2152
+    },
+    {
+     "wf": "wf_c5486303482945c59dea7eb578ec0ea3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6022,
+     "dispatch_s": 0.304,
+     "handoff_s": 0.1977
+    },
+    {
+     "wf": "wf_50f38a48db074e039234d22b18c944cc",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6152,
+     "dispatch_s": 0.3109,
+     "handoff_s": 0.199
+    },
+    {
+     "wf": "wf_4719248ab8db48e191fad0733c2a5236",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4452,
+     "dispatch_s": 0.1185,
+     "handoff_s": 0.1739
+    },
+    {
+     "wf": "wf_a0d6302bf9024f7abfff6361c3ddf946",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5324,
+     "dispatch_s": 0.2167,
+     "handoff_s": 0.1905
+    },
+    {
+     "wf": "wf_04f13af99cb5444397d708a6f890ec0c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5286,
+     "dispatch_s": 0.2068,
+     "handoff_s": 0.1885
+    },
+    {
+     "wf": "wf_4c47e812579d466c8aaeba2ad50eae2e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5045,
+     "dispatch_s": 0.1814,
+     "handoff_s": 0.1958
+    },
+    {
+     "wf": "wf_eae116744a0743fabca1ae199e8a49b3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6263,
+     "dispatch_s": 0.2888,
+     "handoff_s": 0.2083
+    },
+    {
+     "wf": "wf_5925d7bbe7914c09b18a6c59db146ce5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.436,
+     "dispatch_s": 0.0878,
+     "handoff_s": 0.2176
+    },
+    {
+     "wf": "wf_e62dc1a175cb4fbb9811a6f4a5fe8b55",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5031,
+     "dispatch_s": 0.1832,
+     "handoff_s": 0.2181
+    },
+    {
+     "wf": "wf_c3a305b907c94c2187416e7a7204e99a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4208,
+     "dispatch_s": 0.0854,
+     "handoff_s": 0.1931
+    },
+    {
+     "wf": "wf_a3c788b6d104418eb25df0134e30d7e3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4951,
+     "dispatch_s": 0.1827,
+     "handoff_s": 0.1902
+    },
+    {
+     "wf": "wf_d443e4bb0aaa4ef68be1787b5ec27a82",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.522,
+     "dispatch_s": 0.205,
+     "handoff_s": 0.1965
+    },
+    {
+     "wf": "wf_716b88374eaa4df88527d81a1653d5a9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5802,
+     "dispatch_s": 0.301,
+     "handoff_s": 0.1855
+    },
+    {
+     "wf": "wf_028bd9abce674e458dad4d45443349e0",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4076,
+     "dispatch_s": 0.1052,
+     "handoff_s": 0.1778
+    },
+    {
+     "wf": "wf_29dc310230474e63961783d1304354de",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5042,
+     "dispatch_s": 0.1853,
+     "handoff_s": 0.2013
+    },
+    {
+     "wf": "wf_075438b0307241628024101dbf39f495",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4107,
+     "dispatch_s": 0.0821,
+     "handoff_s": 0.1823
+    },
+    {
+     "wf": "wf_090bdff4609048e99933588e9b36b2d6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5651,
+     "dispatch_s": 0.2511,
+     "handoff_s": 0.227
+    },
+    {
+     "wf": "wf_4a17359e16294ae9b94ce506b15b3e20",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5793,
+     "dispatch_s": 0.2817,
+     "handoff_s": 0.2109
+    },
+    {
+     "wf": "wf_7657331c718547ea9fbbe1cc857b519b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4859,
+     "dispatch_s": 0.1571,
+     "handoff_s": 0.2172
+    },
+    {
+     "wf": "wf_835d66e66a6e4cfc94a3189d1774092b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3841,
+     "dispatch_s": 0.0488,
+     "handoff_s": 0.2106
+    },
+    {
+     "wf": "wf_e7a28c68be81482889daf9277247da7b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5773,
+     "dispatch_s": 0.2767,
+     "handoff_s": 0.2067
+    },
+    {
+     "wf": "wf_c262f459658042f6a0e517a075dbd5af",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4169,
+     "dispatch_s": 0.0817,
+     "handoff_s": 0.2164
+    },
+    {
+     "wf": "wf_a5dbc262e8ea4753922b604a3d052293",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4038,
+     "dispatch_s": 0.0539,
+     "handoff_s": 0.2138
+    },
+    {
+     "wf": "wf_908c054b7a9142ac80df114bcadcb2c1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5759,
+     "dispatch_s": 0.2754,
+     "handoff_s": 0.205
+    },
+    {
+     "wf": "wf_639f28bfb96d42aca419740071b7f2ff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4645,
+     "dispatch_s": 0.1459,
+     "handoff_s": 0.1954
+    },
+    {
+     "wf": "wf_e2ae7c474947480398a2ee0bff969a28",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3861,
+     "dispatch_s": 0.0492,
+     "handoff_s": 0.2115
+    },
+    {
+     "wf": "wf_06ee5bf5dbf14ec599d033ec240b3e46",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5499,
+     "dispatch_s": 0.2461,
+     "handoff_s": 0.2171
+    },
+    {
+     "wf": "wf_49b5d346eb16469f91c72e23d5ba81f7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5695,
+     "dispatch_s": 0.2452,
+     "handoff_s": 0.2142
+    },
+    {
+     "wf": "wf_4495dfe3f2ad444ca3bf0e37ad9d8d2f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4053,
+     "dispatch_s": 0.0517,
+     "handoff_s": 0.2221
+    },
+    {
+     "wf": "wf_00470c50f81046c2877cf348c9ecfe6c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4969,
+     "dispatch_s": 0.1511,
+     "handoff_s": 0.2329
+    },
+    {
+     "wf": "wf_1de1b5567d3347b29a46ee91723f529b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.494,
+     "dispatch_s": 0.1553,
+     "handoff_s": 0.2034
+    },
+    {
+     "wf": "wf_25330557406648999326d056c2212dc9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5844,
+     "dispatch_s": 0.2464,
+     "handoff_s": 0.2086
+    },
+    {
+     "wf": "wf_711326fa171a47eb9f906c307eb51465",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4887,
+     "dispatch_s": 0.153,
+     "handoff_s": 0.221
+    },
+    {
+     "wf": "wf_c28863cb1ae4489eb410ef1e4a350800",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5813,
+     "dispatch_s": 0.254,
+     "handoff_s": 0.232
+    },
+    {
+     "wf": "wf_d6e8d00bb79d4619a4d0529e083b0d4a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4765,
+     "dispatch_s": 0.1492,
+     "handoff_s": 0.2089
+    },
+    {
+     "wf": "wf_d3c4f7c67cf74fe3ba5087cd946bc417",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3927,
+     "dispatch_s": 0.0465,
+     "handoff_s": 0.1881
+    },
+    {
+     "wf": "wf_32130facc1544e88aa7edf4399cbc543",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5604,
+     "dispatch_s": 0.2495,
+     "handoff_s": 0.2121
+    },
+    {
+     "wf": "wf_cbca02c3a69b47c3b634ddc46b24fb95",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3847,
+     "dispatch_s": 0.055,
+     "handoff_s": 0.2219
+    },
+    {
+     "wf": "wf_d7dfc0efb0f3404fa799a6fc02e00866",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6247,
+     "dispatch_s": 0.3053,
+     "handoff_s": 0.2334
+    },
+    {
+     "wf": "wf_551af183443643a5b18b7369dc7b8331",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3656,
+     "dispatch_s": 0.0304,
+     "handoff_s": 0.2221
+    },
+    {
+     "wf": "wf_de5287cb5e94448cac1fef7691f20bf8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4652,
+     "dispatch_s": 0.1504,
+     "handoff_s": 0.1871
+    },
+    {
+     "wf": "wf_4450a92b6ce14009893f963fc152671c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3725,
+     "dispatch_s": 0.0512,
+     "handoff_s": 0.1949
+    },
+    {
+     "wf": "wf_9ae9e2d5d7e3430192a1f00a30bb0d2a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.557,
+     "dispatch_s": 0.2194,
+     "handoff_s": 0.2259
+    },
+    {
+     "wf": "wf_a4051adb04dd475d8c1693f87ff8bd68",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.446,
+     "dispatch_s": 0.142,
+     "handoff_s": 0.214
+    },
+    {
+     "wf": "wf_e081e17579c34f49a74c554ecf3fbc69",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5483,
+     "dispatch_s": 0.2522,
+     "handoff_s": 0.2062
+    },
+    {
+     "wf": "wf_754f9dff6a014b09bd4468a7f67037a7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3682,
+     "dispatch_s": 0.039,
+     "handoff_s": 0.2031
+    },
+    {
+     "wf": "wf_8ae4bdcf541042baa33d75e1792712e7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4573,
+     "dispatch_s": 0.1311,
+     "handoff_s": 0.2121
+    },
+    {
+     "wf": "wf_90d0031234ed4b7491a361604be3e1b7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5398,
+     "dispatch_s": 0.2319,
+     "handoff_s": 0.2239
+    },
+    {
+     "wf": "wf_039cdf1a27034b81865b116a58c52833",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4491,
+     "dispatch_s": 0.1408,
+     "handoff_s": 0.2026
+    },
+    {
+     "wf": "wf_044e626ea470434b85ae61b4d52ddf91",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5382,
+     "dispatch_s": 0.2342,
+     "handoff_s": 0.2176
+    },
+    {
+     "wf": "wf_a4e433a857f94a96a0bf22e1925d8928",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4557,
+     "dispatch_s": 0.1396,
+     "handoff_s": 0.21
+    },
+    {
+     "wf": "wf_90d79ce6d4024b5bb4b7d36451f74a6d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5287,
+     "dispatch_s": 0.226,
+     "handoff_s": 0.1838
+    },
+    {
+     "wf": "wf_dfa8ff71663f4945bdf3e0ef86255366",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5343,
+     "dispatch_s": 0.2383,
+     "handoff_s": 0.2097
+    },
+    {
+     "wf": "wf_ee596d5cf50d43db996b0d1d791a9317",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.437,
+     "dispatch_s": 0.1236,
+     "handoff_s": 0.207
+    },
+    {
+     "wf": "wf_0c236384ba58433697bed90fb097bc58",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6237,
+     "dispatch_s": 0.3141,
+     "handoff_s": 0.2247
+    },
+    {
+     "wf": "wf_adcf6efa72da4712b9ddf05621ab8b62",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5339,
+     "dispatch_s": 0.2168,
+     "handoff_s": 0.2074
+    },
+    {
+     "wf": "wf_2195e2f97d004f408c72d6475ff32bb1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4474,
+     "dispatch_s": 0.117,
+     "handoff_s": 0.2115
+    },
+    {
+     "wf": "wf_1230b3cdc30f483c9d05b536387c449d",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6277,
+     "dispatch_s": 0.3205,
+     "handoff_s": 0.1831
+    },
+    {
+     "wf": "wf_de1d8231472c4d2f8d3b7df78238d42b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6117,
+     "dispatch_s": 0.3246,
+     "handoff_s": 0.1739
+    },
+    {
+     "wf": "wf_799db8f506b648388f459b020ecb77c0",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5614,
+     "dispatch_s": 0.2231,
+     "handoff_s": 0.2086
+    },
+    {
+     "wf": "wf_f82bf462087540bc845e4955a80ec4a7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4532,
+     "dispatch_s": 0.1246,
+     "handoff_s": 0.1765
+    },
+    {
+     "wf": "wf_5d9d03b3e8844facaee26490c42c7b66",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4378,
+     "dispatch_s": 0.1245,
+     "handoff_s": 0.2163
+    },
+    {
+     "wf": "wf_8e5bbcc4b3d74918af2a5cbe06d250b6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3703,
+     "dispatch_s": 0.0225,
+     "handoff_s": 0.2052
+    },
+    {
+     "wf": "wf_754c719b5a2e49ca821a56dabc24e3d6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5192,
+     "dispatch_s": 0.2197,
+     "handoff_s": 0.1993
+    },
+    {
+     "wf": "wf_4d9ba5729aa04e03b6ab8aca7485393f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5412,
+     "dispatch_s": 0.2047,
+     "handoff_s": 0.2337
+    },
+    {
+     "wf": "wf_98c2f6d157ba4c8090b31a4aedb8cafd",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6188,
+     "dispatch_s": 0.3117,
+     "handoff_s": 0.1986
+    },
+    {
+     "wf": "wf_dc9fe31be4be4544a7a0a81391091bd1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4516,
+     "dispatch_s": 0.1118,
+     "handoff_s": 0.1787
+    },
+    {
+     "wf": "wf_2929f0af62944fa8ad09eb132872e0ca",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4536,
+     "dispatch_s": 0.1087,
+     "handoff_s": 0.2159
+    },
+    {
+     "wf": "wf_e2a8b1d3c1b2445b847df7df49b83d08",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.625,
+     "dispatch_s": 0.301,
+     "handoff_s": 0.2227
+    },
+    {
+     "wf": "wf_8d2c69fa16fd45f2af6d3a7cf291c3ee",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5579,
+     "dispatch_s": 0.2428,
+     "handoff_s": 0.206
+    },
+    {
+     "wf": "wf_bc96432cd82f497b86c340bd40bad4c9",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6121,
+     "dispatch_s": 0.2721,
+     "handoff_s": 0.2077
+    },
+    {
+     "wf": "wf_d9b64ccad045420591784389c2c41aa2",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4141,
+     "dispatch_s": 0.0753,
+     "handoff_s": 0.2201
+    },
+    {
+     "wf": "wf_f967ab746d4b4b468bb01595eb711203",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5347,
+     "dispatch_s": 0.2078,
+     "handoff_s": 0.1883
+    },
+    {
+     "wf": "wf_8eacdbe9ce2a4861aeb83f56f00baaa1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5592,
+     "dispatch_s": 0.27,
+     "handoff_s": 0.1991
+    },
+    {
+     "wf": "wf_c0d6dba375a64b7e8f6a38f646db44bb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4294,
+     "dispatch_s": 0.0805,
+     "handoff_s": 0.187
+    },
+    {
+     "wf": "wf_d83fa026c884465aa7fcb13450656384",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5014,
+     "dispatch_s": 0.1798,
+     "handoff_s": 0.1944
+    },
+    {
+     "wf": "wf_a4fc24a5dbcd4fd4a8e87ba882608182",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3869,
+     "dispatch_s": 0.0707,
+     "handoff_s": 0.1904
+    },
+    {
+     "wf": "wf_c26602814cf4434b8447c664532dbc11",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5729,
+     "dispatch_s": 0.2668,
+     "handoff_s": 0.2005
+    },
+    {
+     "wf": "wf_7d4d027244154b5481c25d7cf5b63cff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4467,
+     "dispatch_s": 0.1544,
+     "handoff_s": 0.1833
+    },
+    {
+     "wf": "wf_268ccea5bdce47ee9eaafcc7510f50c4",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5,
+     "dispatch_s": 0.1766,
+     "handoff_s": 0.1982
+    },
+    {
+     "wf": "wf_4120fbd9f9284825944b7b08202c6008",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5731,
+     "dispatch_s": 0.2657,
+     "handoff_s": 0.2164
+    },
+    {
+     "wf": "wf_5323fb0028d842cfb41549811c478dff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3998,
+     "dispatch_s": 0.0803,
+     "handoff_s": 0.1829
+    },
+    {
+     "wf": "wf_e488965275fb45939d1997e018f9744e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4749,
+     "dispatch_s": 0.1437,
+     "handoff_s": 0.2238
+    },
+    {
+     "wf": "wf_6b651252459d4ef9a4ae8549915f10cc",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3842,
+     "dispatch_s": 0.0435,
+     "handoff_s": 0.214
+    },
+    {
+     "wf": "wf_e2aeda4a861c4666b0b859edac6487fb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4874,
+     "dispatch_s": 0.1805,
+     "handoff_s": 0.1896
+    },
+    {
+     "wf": "wf_ed6ae973025c4e61bc7435b2e73f3e03",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4636,
+     "dispatch_s": 0.1372,
+     "handoff_s": 0.2164
+    },
+    {
+     "wf": "wf_bdb7357b56c8499e8c9cb45e1e10804b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.474,
+     "dispatch_s": 0.1521,
+     "handoff_s": 0.1934
+    },
+    {
+     "wf": "wf_d4d89bdd31ec4bf58dc08aa4dd8f0914",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3673,
+     "dispatch_s": 0.0565,
+     "handoff_s": 0.186
+    },
+    {
+     "wf": "wf_c4a9e139e9644681a552441bdc01368a",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5511,
+     "dispatch_s": 0.2397,
+     "handoff_s": 0.2209
+    },
+    {
+     "wf": "wf_c376e52848d54b0ba368a8f7c507887e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3807,
+     "dispatch_s": 0.0363,
+     "handoff_s": 0.2271
+    },
+    {
+     "wf": "wf_1e45e3d262df4913bd7f72744c1a14c8",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5504,
+     "dispatch_s": 0.2375,
+     "handoff_s": 0.2264
+    },
+    {
+     "wf": "wf_d2631bafbed343d49f1297a6e0bbaed2",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5474,
+     "dispatch_s": 0.2531,
+     "handoff_s": 0.1831
+    },
+    {
+     "wf": "wf_9561930b7c124d9dba18ac007532e854",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3655,
+     "dispatch_s": 0.0522,
+     "handoff_s": 0.2017
+    },
+    {
+     "wf": "wf_d893d7016e524d668a5e954b047fa978",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3805,
+     "dispatch_s": 0.0268,
+     "handoff_s": 0.2028
+    },
+    {
+     "wf": "wf_793919a6e85645599bf081870b6e7b11",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5701,
+     "dispatch_s": 0.237,
+     "handoff_s": 0.2208
+    },
+    {
+     "wf": "wf_78105b9763f945c2bd77311e3ade3ce7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.459,
+     "dispatch_s": 0.1565,
+     "handoff_s": 0.1919
+    },
+    {
+     "wf": "wf_3f0481f73c2c47fdbd63e8d2ccf32beb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5518,
+     "dispatch_s": 0.2274,
+     "handoff_s": 0.202
+    },
+    {
+     "wf": "wf_b913a92324da49819ada6622ae27217e",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5414,
+     "dispatch_s": 0.2568,
+     "handoff_s": 0.2012
+    },
+    {
+     "wf": "wf_b533675b333a41df9e45564801f8a380",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4551,
+     "dispatch_s": 0.1376,
+     "handoff_s": 0.2023
+    },
+    {
+     "wf": "wf_064752df629741ffacc35571057a41e1",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3834,
+     "dispatch_s": 0.0362,
+     "handoff_s": 0.2103
+    },
+    {
+     "wf": "wf_945cd2b172ea4d6f90b78aa3650413ff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5429,
+     "dispatch_s": 0.2324,
+     "handoff_s": 0.2076
+    },
+    {
+     "wf": "wf_b437cd364a944246af1b25e52a98f349",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4034,
+     "dispatch_s": 0.0565,
+     "handoff_s": 0.1982
+    },
+    {
+     "wf": "wf_77343dcfa867489299183c792fd702c2",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5428,
+     "dispatch_s": 0.2537,
+     "handoff_s": 0.2089
+    },
+    {
+     "wf": "wf_c62fc7e1b0af4486b2c8f6ec3f84de06",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.38,
+     "dispatch_s": 0.0567,
+     "handoff_s": 0.2016
+    },
+    {
+     "wf": "wf_77823d4239e741d69ec482a2a721f1af",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4664,
+     "dispatch_s": 0.1268,
+     "handoff_s": 0.2167
+    },
+    {
+     "wf": "wf_306d581f26464e2d8dc538ca0c2f79bf",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4923,
+     "dispatch_s": 0.1584,
+     "handoff_s": 0.2077
+    },
+    {
+     "wf": "wf_238fdfce0c504ffaa8f6986e32e1acae",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4662,
+     "dispatch_s": 0.1556,
+     "handoff_s": 0.1981
+    },
+    {
+     "wf": "wf_0cca71825e8b4892a074dbc7b891c82b",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4813,
+     "dispatch_s": 0.141,
+     "handoff_s": 0.2119
+    },
+    {
+     "wf": "wf_3d040a93ba6042f59752247255035960",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.6593,
+     "dispatch_s": 0.3321,
+     "handoff_s": 0.2303
+    },
+    {
+     "wf": "wf_6afc0b8c3b634750aaadb575455acd16",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4677,
+     "dispatch_s": 0.1449,
+     "handoff_s": 0.2041
+    },
+    {
+     "wf": "wf_fa90297905bb45fa80412dbe6c23e2bb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5777,
+     "dispatch_s": 0.2361,
+     "handoff_s": 0.2214
+    },
+    {
+     "wf": "wf_cc7233a351904665a0f760f297fab083",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4665,
+     "dispatch_s": 0.1318,
+     "handoff_s": 0.225
+    },
+    {
+     "wf": "wf_84813ca20eaf4cdb9128089d576b49c3",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3764,
+     "dispatch_s": 0.0455,
+     "handoff_s": 0.2113
+    },
+    {
+     "wf": "wf_fc8b036d09fb4b30b424608d3be3c08f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5436,
+     "dispatch_s": 0.2356,
+     "handoff_s": 0.2212
+    },
+    {
+     "wf": "wf_21ce2dc82ba549848bbc818f3ebd894c",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3777,
+     "dispatch_s": 0.0416,
+     "handoff_s": 0.1984
+    },
+    {
+     "wf": "wf_514b2de402894722a8234f618ff732ff",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5894,
+     "dispatch_s": 0.2445,
+     "handoff_s": 0.2288
+    },
+    {
+     "wf": "wf_37e00bf4605b4c67b4d33c50761cdb24",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.508,
+     "dispatch_s": 0.1584,
+     "handoff_s": 0.1893
+    },
+    {
+     "wf": "wf_d3b08a13a6864d23a3238eae8cfbc2a6",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4648,
+     "dispatch_s": 0.1425,
+     "handoff_s": 0.2112
+    },
+    {
+     "wf": "wf_f7b0e004f2654b8a8ad2cdd403f7b12f",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4446,
+     "dispatch_s": 0.0582,
+     "handoff_s": 0.1805
+    },
+    {
+     "wf": "wf_bc2351932e9846eeaebfd6a0b462f798",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4706,
+     "dispatch_s": 0.1427,
+     "handoff_s": 0.2054
+    },
+    {
+     "wf": "wf_61fb23e124514a2a9e4db20223d50420",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3767,
+     "dispatch_s": 0.0325,
+     "handoff_s": 0.2156
+    },
+    {
+     "wf": "wf_66379891f9a64550951b5385c305f075",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.3853,
+     "dispatch_s": 0.0428,
+     "handoff_s": 0.2209
+    },
+    {
+     "wf": "wf_a1d03d99dfcb46c7921730773f690629",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5407,
+     "dispatch_s": 0.2361,
+     "handoff_s": 0.2141
+    },
+    {
+     "wf": "wf_37ac84e68eb64015923ef6dd350603f5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.579,
+     "dispatch_s": 0.2437,
+     "handoff_s": 0.2338
+    },
+    {
+     "wf": "wf_3507cf0c6b644471bcc6ffc7a365deeb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4906,
+     "dispatch_s": 0.1661,
+     "handoff_s": 0.1757
+    },
+    {
+     "wf": "wf_e092f63ec29b4e118313e7c970c28bd0",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5731,
+     "dispatch_s": 0.2663,
+     "handoff_s": 0.2054
+    },
+    {
+     "wf": "wf_9c6a6efad6e44557920c4fd360ccf423",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4048,
+     "dispatch_s": 0.0431,
+     "handoff_s": 0.2418
+    },
+    {
+     "wf": "wf_ac21e5d0fbb241d5ae877ea85b102dfb",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4694,
+     "dispatch_s": 0.1428,
+     "handoff_s": 0.2097
+    },
+    {
+     "wf": "wf_b513a19d99ef4d95beada7d9144262c7",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4507,
+     "dispatch_s": 0.174,
+     "handoff_s": 0.1427
+    },
+    {
+     "wf": "wf_766959737d914f039c3db88a7aba6440",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.4175,
+     "dispatch_s": 0.0656,
+     "handoff_s": 0.2072
+    },
+    {
+     "wf": "wf_adf3a3d225204499adc00e1b2ba31908",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5277,
+     "dispatch_s": 0.2637,
+     "handoff_s": 0.1526
+    },
+    {
+     "wf": "wf_9e81676b2b41489189b16040b8ff05d5",
+     "status": "SUCCEEDED",
+     "e2e_s": 0.5632,
+     "dispatch_s": 0.2549,
+     "handoff_s": 0.197
+    }
+   ],
+   "resources": {
+    "cp-1": {
+     "cpu_util_pct": 19.5,
+     "rss_mb": 44.7
+    },
+    "w-0": {
+     "cpu_util_pct": 2.9,
+     "rss_mb": 31.7
+    },
+    "w-1": {
+     "cpu_util_pct": 2.2,
+     "rss_mb": 31.6
+    }
+   }
+  }
+ ]
+}

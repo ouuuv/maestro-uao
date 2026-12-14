@@ -1,0 +1,18 @@
+before {'stmt': 1229.8, 'tx': 461.8, 'conn': 64.1, 'cpu10': 19.5, 'thr10': 9.8, 'thr40': 34.6, 'cpu40': 65.8, 'ok40': {'SUCCEEDED': 800}}
+before {'stmt': 1227.3, 'tx': 461.5, 'conn': 64.6, 'cpu10': 19.6, 'thr10': 9.8, 'thr40': 28.7, 'cpu40': 60.6, 'ok40': {'SUCCEEDED': 800}}
+before {'stmt': 1255.7, 'tx': 461.7, 'conn': 73.1, 'cpu10': 22.9, 'thr10': 9.8, 'thr40': 19.1, 'cpu40': 49.5, 'ok40': {'SUCCEEDED': 800}}
+   before stmt median 1229.8 range 1227.3 1255.7
+   before tx median 461.7 range 461.5 461.8
+   before conn median 64.6 range 64.1 73.1
+   before cpu10 median 19.6 range 19.5 22.9
+   before thr40 median 28.7 range 19.1 34.6
+   before cpu40 median 60.6 range 49.5 65.8
+after {'stmt': 1214.4, 'tx': 456.6, 'conn': 0.0, 'cpu10': 16.8, 'thr10': 9.8, 'thr40': 35.6, 'cpu40': 69.4, 'ok40': {'SUCCEEDED': 800}}
+after {'stmt': 1219.8, 'tx': 451.4, 'conn': 0.0, 'cpu10': 17.2, 'thr10': 9.8, 'thr40': 23.4, 'cpu40': 50.9, 'ok40': {'SUCCEEDED': 800}}
+after {'stmt': 1218.9, 'tx': 452.7, 'conn': 0.0, 'cpu10': 18.7, 'thr10': 9.8, 'thr40': 36.1, 'cpu40': 68.8, 'ok40': {'SUCCEEDED': 800}}
+   after stmt median 1218.9 range 1214.4 1219.8
+   after tx median 452.7 range 451.4 456.6
+   after conn median 0.0 range 0.0 0.0
+   after cpu10 median 17.2 range 16.8 18.7
+   after thr40 median 35.6 range 23.4 36.1
+   after cpu40 median 68.8 range 50.9 69.4
