@@ -29,8 +29,11 @@ class HandlerError(Exception):
 
 
 class TaskContext:
-    def __init__(self, task: dict, checkpoint_cb: Callable[["TaskContext", Any], None] | None = None):
+    def __init__(self, task: dict, checkpoint_cb: Callable[["TaskContext", Any], None] | None = None,
+                 secret_provider: Any = None):
         self.task = task
+        self._secrets = secret_provider
+        self.revealed: set[str] = set()  # values handed to the handler; scrubbed from everything it reports
         self.input = task.get("input") or {}
         self.idempotency_key: str = task["idempotency_key"]
         self.attempt: int = task.get("attempt", 1)
@@ -43,6 +46,26 @@ class TaskContext:
         self.checkpoint = state
         if self._cb:
             self._cb(self, state)
+
+    def secret(self, field: str) -> str:
+        """Resolve the secret reference in ``input[field]`` via the worker-local provider (ADR-0028).
+
+        Only ``*_ref`` fields are resolvable, the value is never stored in the task, and any failure is
+        a non-retryable ``permanent`` error (retrying cannot grant access)."""
+        from .secret_provider import SecretError
+        if not field.endswith("_ref"):
+            raise HandlerError(f"secret field {field!r} must end with _ref", category="permanent", retryable=False)
+        if self._secrets is None:
+            raise HandlerError("no secret provider configured on this worker", category="permanent",
+                               retryable=False)
+        try:
+            value = self._secrets.resolve(self.input.get(field), tenant_id=self.task.get("tenant_id", ""),
+                                          capability=self.task.get("capability", ""),
+                                          task_id=self.task.get("task_id", ""))
+        except SecretError as e:
+            raise HandlerError(f"secret {e.reason}: {e}", category="permanent", retryable=False) from None
+        self.revealed.add(value)
+        return value
 
     def sleep(self, seconds: float) -> None:
         if self.cancelled.wait(seconds):
@@ -157,8 +180,10 @@ def model_chat(ctx: TaskContext) -> Any:
                            retryable=False)
     body = json.dumps({"model": ctx.input.get("model", "default"),
                        "messages": ctx.input.get("messages") or [{"role": "user", "content": str(ctx.input)}]}).encode()
-    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body,
-                                 headers={"Content-Type": "application/json", "Idempotency-Key": ctx.idempotency_key})
+    headers = {"Content-Type": "application/json", "Idempotency-Key": ctx.idempotency_key}
+    if "api_key_ref" in ctx.input:  # provider credential from the worker-local secret provider (ADR-0028)
+        headers["Authorization"] = "Bearer " + ctx.secret("api_key_ref")
+    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=float(ctx.input.get("timeout_s", 10))) as r:
             data = json.loads(r.read())
