@@ -1,0 +1,61 @@
+elapsed 30.0 statements 36012 transactions 13847 connects 1871
+    2023  SELECT owner, epoch, lease_until FROM cp_partitions WHERE part=? FOR UPDATE
+    2023  INSERT INTO cp_decisions(part, epoch, owner, kind, ref, at) VALUES (?,?,?,?,?,?)
+    1728  SELECT * FROM tasks WHERE workflow_id=? ORDER BY created_at
+    1573  SELECT node_id, tenant_id, status FROM nodes WHERE token_hash=?
+    1152  INSERT INTO outbox(tenant_id, part, topic, subject, payload, created_at, event_id, trace_id, next_at) VALUES (
+    1151  SELECT * FROM subscriptions WHERE tenant_id=? AND active=1
+    1151  UPDATE outbox SET status='SENT' WHERE id=?
+    1138  SELECT workflow_id FROM tasks WHERE task_id=?
+    1138  SELECT 1 FROM workflows WHERE workflow_id=? FOR UPDATE
+    1137  SELECT * FROM tasks WHERE task_id=? FOR UPDATE
+     870  SELECT quotas FROM tenants WHERE tenant_id=?
+     864  SELECT * FROM workflows WHERE workflow_id=? FOR UPDATE
+     848  SELECT task_id, workflow_id FROM tasks WHERE part=? AND status='RUNNING' AND lease_until<? ORDER BY workflow_i
+     848  SELECT workflow_id FROM workflows WHERE part=? AND status IN ('RUNNING','COMPENSATING') AND (dirty=1 OR (next_
+     848  SELECT t.task_id, p.executor FROM tasks t JOIN task_policies p ON p.task_id=t.task_id JOIN workflows w ON w.wo
+     848  SELECT htask_id FROM human_tasks WHERE part=? AND status IN ('ASSIGNED','ACCEPTED') AND due_at<? LIMIT 50
+     848  SELECT h.htask_id FROM human_tasks h JOIN tasks t ON t.task_id=h.task_id WHERE h.part=? AND h.status IN ('NEW'
+     848  SELECT * FROM outbox WHERE status='PENDING' AND part=? AND next_at<=? ORDER BY id LIMIT ?
+     628  SELECT * FROM nodes WHERE node_id=?
+     582  INSERT INTO tasks(task_id, workflow_id, tenant_id, part, name, capability, status, deps, input, constraints, i
+     581  SELECT hash, seq FROM audit_head WHERE id=1 FOR UPDATE
+     581  INSERT INTO audit(at, tenant_id, actor, action, target, detail, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?)
+     581  UPDATE audit_head SET hash=?, seq=seq+1 WHERE id=1
+     579  UPDATE tasks SET status=?, reason=?, updated_at=?, version=version+1 WHERE task_id=?
+     579  UPDATE workflows SET dirty=0, next_check=?, updated_at=? WHERE workflow_id=?
+     579  INSERT INTO checkpoints(workflow_id, at, state) VALUES (?,?,?)
+     579  SELECT * FROM tasks WHERE task_id=?
+     579  UPDATE tasks SET status='RUNNING', lease_owner=?, lease_epoch=lease_epoch+1, lease_until=?, attempts=attempts+
+     579  INSERT INTO attempts(task_id, attempt, node_id, lease_epoch, started_at, status) VALUES (?,?,?,?,?,?)
+     579  SELECT trace_id FROM workflows WHERE workflow_id=?
+     574  INSERT INTO effects(idem_key, task_id, tenant_id, node_id, lease_epoch, result, created_at) VALUES (?,?,?,?,?,
+     574  UPDATE tasks SET status='SUCCEEDED', output=?, error=NULL, lease_until=NULL, updated_at=?, version=version+1, 
+     574  UPDATE attempts SET status='SUCCEEDED', finished_at=? WHERE task_id=? AND lease_epoch=?
+     574  UPDATE workflows SET dirty=1, updated_at=? WHERE workflow_id=?
+     567  SELECT 1 FROM spans WHERE span_id=?
+     567  INSERT INTO spans(span_id, trace_id, parent_id, name, service, start_at, end_at, status, attrs, tenant_id) VAL
+     563  SELECT node_id, lease_epoch FROM effects WHERE task_id=?
+     507  SELECT COUNT(*) FROM tasks WHERE lease_owner=? AND status='RUNNING'
+     507  SELECT t.task_id, t.tenant_id, t.constraints, t.lease_epoch, t.kind, w.status AS wstatus FROM tasks t JOIN wor
+     416  UPDATE cp_partitions SET lease_until=? WHERE part=? AND owner=? AND epoch=?
+     294  SELECT * FROM api_tokens WHERE token_hash=?
+     291  SELECT disabled FROM tenants WHERE tenant_id=?
+     291  SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND status NOT IN ('SUCCEEDED','FAILED','CANCELED','SKIPPED')
+     291  SELECT COUNT(*) FROM workflows WHERE tenant_id=? AND created_at>=?
+     291  INSERT INTO workflows(workflow_id, tenant_id, part, name, status, spec, created_by, created_at, updated_at, de
+     285  UPDATE workflows SET status=?, reason=?, result=?, dirty=0, updated_at=?, version=version+1 WHERE workflow_id=
+     171  SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND status='RUNNING'
+     121  UPDATE nodes SET last_heartbeat=?, resources=?, status=CASE WHEN status='OFFLINE' THEN 'ACTIVE' ELSE status EN
+     121  SELECT status FROM nodes WHERE node_id=?
+     106  SELECT node_id, tenant_id FROM nodes WHERE status IN ('ACTIVE','DRAINING') AND last_heartbeat<?
+     103  SELECT pg_notify('uao_ready', ?)
+      53  UPDATE cp_members SET last_seen=?, address=?, version=? WHERE member_id=?
+      53  SELECT part, owner, epoch, lease_until FROM cp_partitions ORDER BY part
+      53  SELECT member_id FROM cp_members WHERE last_seen>=? ORDER BY member_id
+       8  UPDATE cp_partitions SET owner=?, epoch=?, lease_until=? WHERE part=?
+       2  INSERT INTO enrollment_tokens(token_hash, token_id, tenant_id, pool, labels, trust, created_by, created_at, ex
+       2  SELECT * FROM enrollment_tokens WHERE token_hash=? FOR UPDATE
+       2  UPDATE enrollment_tokens SET uses=uses+1 WHERE token_hash=?
+       2  INSERT INTO nodes(node_id, tenant_id, token_hash, pool, labels, capabilities, resources, version, status, max_
+       1  SELECT version FROM schema_migrations

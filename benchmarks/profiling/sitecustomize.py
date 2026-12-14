@@ -23,6 +23,12 @@ if _OUT:
     _tx = [0]
     _orig_execute = _dbm.Cursor.execute
     _orig_tx = _dbm.Database.tx
+    _orig_connect = _dbm.Database._connect
+    _connects = [0]
+
+    def _connect_count(self, *a, **k):
+        _connects[0] += 1
+        return _orig_connect(self, *a, **k)
 
     def _counting(self, sql, *a, **k):
         _counts[" ".join(sql.split())[:110]] += 1
@@ -36,6 +42,7 @@ if _OUT:
 
     _dbm.Cursor.execute = _counting
     _dbm.Database.tx = _tx_count
+    _dbm.Database._connect = _connect_count  # new state-store connections (UAO-X10-007 part 3)
 
     def _loop():
         time.sleep(1)
@@ -47,8 +54,8 @@ if _OUT:
             snap = dict(_counts)
             path = os.path.join(_OUT, "cp-sql-%d.txt" % os.getpid())
             with open(path, "w", encoding="utf-8") as f:
-                f.write("elapsed %.1f statements %d transactions %d\n"
-                        % (time.time() - t0, sum(snap.values()), _tx[0]))
+                f.write("elapsed %.1f statements %d transactions %d connects %d\n"
+                        % (time.time() - t0, sum(snap.values()), _tx[0], _connects[0]))
                 for q, n in sorted(snap.items(), key=lambda kv: -kv[1])[:60]:
                     f.write("%8d  %s\n" % (n, q))
 
