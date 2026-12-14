@@ -19,5 +19,9 @@
 | [0013](ADR-0013-admin-ui.md) | واجهة الإدارة | ACCEPTED (تنفيذي) |
 | [0014](ADR-0014-untrusted-execution-isolation.md) | عزل التنفيذ غير الموثوق | ACCEPTED (تنفيذي) |
 | [0015](ADR-0015-enterprise-domain-model.md) | نموذج المجال المؤسسي والصناعي | ACCEPTED (تنفيذي) |
+| [0016](ADR-0016-secrets-and-label-authority.md) | رفض الأسرار المضمنة وسلطة وسوم العقد | ACCEPTED (تنفيذي) |
+| [0017](ADR-0017-ot-gateway-grants-twin.md) | تنفيذ بوابة OT: منح موقعة، توأم رقمي، إيقاف محلي | ACCEPTED (تنفيذي) |
+| [0018](ADR-0018-human-tasks-native-executors.md) | المهام البشرية والمنفذات الأصلية وسياسات المهام | ACCEPTED (تنفيذي) |
+| [0019](ADR-0019-planner-provenance-guard.md) | المخطط الهجين: حارس المنشأ وإعادة التحقق | ACCEPTED (تنفيذي) |
 
 «ACCEPTED (تنفيذي)» يعني أن الوكيل B اعتمده للتنفيذ ضمن صلاحياته؛ يبقى خاضعاً لمراجعة مالك المعمارية (UAO-P02-010) ويمكن استبداله بـADR لاحق.
