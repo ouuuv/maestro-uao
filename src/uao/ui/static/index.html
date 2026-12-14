@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title data-i18n="title">لوحة إدارة UAO</title>
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-i18n="skip">تخطَّ إلى المحتوى الرئيسي</a>
+  <header class="top">
+    <h1 data-i18n="title">لوحة إدارة UAO</h1>
+    <div class="top-actions">
+      <span id="who" class="who"></span>
+      <button id="lang" type="button" data-i18n="lang_switch">English</button>
+      <button id="logout" type="button" data-i18n="logout" hidden>تسجيل الخروج</button>
+    </div>
+  </header>
+
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <div id="alert" class="alert" role="alert"></div>
+
+  <main id="main" tabindex="-1">
+    <section id="login-view" aria-labelledby="login-heading">
+      <h2 id="login-heading" data-i18n="login_heading">تسجيل الدخول</h2>
+      <form id="login-form" novalidate>
+        <label for="token" data-i18n="token_label">رمز API</label>
+        <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required
+               aria-describedby="token-hint">
+        <p id="token-hint" class="hint" data-i18n="token_hint">يُحفظ في جلسة هذا التبويب فقط ويُمسح عند إغلاقه أو بتسجيل الخروج.</p>
+        <button type="submit" data-i18n="login_btn">دخول</button>
+      </form>
+    </section>
+
+    <div id="app-view" hidden>
+      <nav aria-labelledby="tabs-label">
+        <span id="tabs-label" class="visually-hidden" data-i18n="tabs_label">أقسام اللوحة</span>
+        <div role="tablist" id="tabs" aria-labelledby="tabs-label">
+          <button role="tab" type="button" id="tab-overview" aria-controls="panel-overview" aria-selected="true" tabindex="0" data-i18n="tab_overview">نظرة عامة</button>
+          <button role="tab" type="button" id="tab-nodes" aria-controls="panel-nodes" aria-selected="false" tabindex="-1" data-i18n="tab_nodes">العقد</button>
+          <button role="tab" type="button" id="tab-workflows" aria-controls="panel-workflows" aria-selected="false" tabindex="-1" data-i18n="tab_workflows">سير العمل</button>
+          <button role="tab" type="button" id="tab-approvals" aria-controls="panel-approvals" aria-selected="false" tabindex="-1" data-i18n="tab_approvals">الموافقات</button>
+          <button role="tab" type="button" id="tab-dlq" aria-controls="panel-dlq" aria-selected="false" tabindex="-1" data-i18n="tab_dlq">الرسائل الميتة</button>
+          <button role="tab" type="button" id="tab-audit" aria-controls="panel-audit" aria-selected="false" tabindex="-1" data-i18n="tab_audit">سجل التدقيق</button>
+        </div>
+      </nav>
+
+      <section role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
+        <h2 data-i18n="tab_overview">نظرة عامة</h2>
+        <button type="button" class="refresh" data-refresh="overview" data-i18n="refresh">تحديث</button>
+        <div id="overview-body"></div>
+      </section>
+
+      <section role="tabpanel" id="panel-nodes" aria-labelledby="tab-nodes" tabindex="0" hidden>
+        <h2 data-i18n="tab_nodes">العقد</h2>
+        <button type="button" class="refresh" data-refresh="nodes" data-i18n="refresh">تحديث</button>
+        <div id="nodes-body"></div>
+      </section>
+
+      <section role="tabpanel" id="panel-workflows" aria-labelledby="tab-workflows" tabindex="0" hidden>
+        <h2 data-i18n="tab_workflows">سير العمل</h2>
+        <div class="toolbar">
+          <label for="wf-status" data-i18n="status_filter">الحالة</label>
+          <select id="wf-status">
+            <option value="" data-i18n="all">الكل</option>
+            <option value="RUNNING">RUNNING</option>
+            <option value="PAUSED">PAUSED</option>
+            <option value="SUCCEEDED">SUCCEEDED</option>
+            <option value="FAILED">FAILED</option>
+            <option value="CANCELED">CANCELED</option>
+          </select>
+          <button type="button" class="refresh" data-refresh="workflows" data-i18n="refresh">تحديث</button>
+        </div>
+        <div id="workflows-body"></div>
+        <section id="wf-detail" aria-labelledby="wf-detail-heading" hidden>
+          <h3 id="wf-detail-heading" tabindex="-1"></h3>
+          <div class="toolbar">
+            <label for="wf-reason" data-i18n="reason_label">السبب (يُسجَّل في التدقيق)</label>
+            <input id="wf-reason" type="text" maxlength="200">
+            <button type="button" id="wf-pause" data-i18n="pause">إيقاف مؤقت</button>
+            <button type="button" id="wf-resume" data-i18n="resume">استئناف</button>
+            <button type="button" id="wf-cancel" class="danger" data-i18n="cancel">إلغاء سير العمل</button>
+          </div>
+          <div id="wf-tasks"></div>
+        </section>
+      </section>
+
+      <section role="tabpanel" id="panel-approvals" aria-labelledby="tab-approvals" tabindex="0" hidden>
+        <h2 data-i18n="tab_approvals">الموافقات</h2>
+        <div class="toolbar">
+          <label for="approval-note" data-i18n="note_label">ملاحظة القرار</label>
+          <input id="approval-note" type="text" maxlength="200">
+          <button type="button" class="refresh" data-refresh="approvals" data-i18n="refresh">تحديث</button>
+        </div>
+        <div id="approvals-body"></div>
+      </section>
+
+      <section role="tabpanel" id="panel-dlq" aria-labelledby="tab-dlq" tabindex="0" hidden>
+        <h2 data-i18n="tab_dlq">الرسائل الميتة</h2>
+        <button type="button" class="refresh" data-refresh="dlq" data-i18n="refresh">تحديث</button>
+        <div id="dlq-body"></div>
+      </section>
+
+      <section role="tabpanel" id="panel-audit" aria-labelledby="tab-audit" tabindex="0" hidden>
+        <h2 data-i18n="tab_audit">سجل التدقيق</h2>
+        <div class="toolbar">
+          <button type="button" id="audit-verify" data-i18n="verify_audit">تحقق من سلسلة التدقيق</button>
+          <button type="button" class="refresh" data-refresh="audit" data-i18n="refresh">تحديث</button>
+        </div>
+        <p id="audit-result"></p>
+        <div id="audit-body"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="foot"><p data-i18n="footer">التفويض يُفرض في المستوى التحكمي؛ هذه الواجهة تستدعي API v1 فقط.</p></footer>
+</body>
+</html>

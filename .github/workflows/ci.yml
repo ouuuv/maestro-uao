@@ -89,6 +89,8 @@ jobs:
           "$RUNNER_TEMP/audit/bin/pip-audit" --strict --no-deps --disable-pip --progress-spinner off \
             -r supply-chain/requirements-frozen.txt -f json -o supply-chain/pip-audit.json
           python -c "import json; d=json.load(open('supply-chain/pip-audit.json')); v=[(x['name'],x['version'],[y['id'] for y in x['vulns']]) for x in d['dependencies'] if x['vulns']]; print(len(d['dependencies']),'audited;',len(v),'vulnerable', v)"
+          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --no-deps --disable-pip --require-hashes --progress-spinner off \
+            -r tools/requirements-ui-e2e.txt -f json -o supply-chain/pip-audit-ui-e2e.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -111,3 +113,31 @@ jobs:
         with:
           name: clean-install-evidence
           path: clean-install
+  ui-e2e:
+    # UAO-X05-001 / ADR-0025: the admin console driven by a real headless Chromium against a live
+    # control plane (operator actions, server-side RBAC refusal, keyboard-only + RTL, token handling).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e .[dev]
+      - run: pip install --require-hashes --no-deps -r tools/requirements-ui-e2e.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: browser e2e (skips are failures here)
+        shell: bash
+        env:
+          UAO_REQUIRE_BROWSER: "1"
+        run: |
+          mkdir -p ui-e2e
+          set -o pipefail
+          pytest -v -rs tests/distributed/test_ui_api.py --junitxml=ui-e2e/junit.xml 2>&1 | tee ui-e2e/pytest.txt
+          python -m playwright --version | tee -a ui-e2e/pytest.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ui-e2e-evidence
+          path: ui-e2e

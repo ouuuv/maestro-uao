@@ -1,0 +1,23 @@
+# git base: a72f1416165bebd12ef2b137c3d83cbfce3b19a7 (+ uncommitted UAO-X05-001 working tree)
+# Linux 6.1.155 x86_64; Python 3.14.8; playwright Version 1.66.0
+# UAO_REQUIRE_BROWSER=1 python -m pytest -v -rs tests/distributed/test_ui_api.py
+============================= test session starts ==============================
+platform linux -- Python 3.14.8, pytest-9.2.0, pluggy-1.7.0 -- /work/venv/bin/python
+rootdir: /work/maestro-uao
+configfile: pyproject.toml
+plugins: asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 10 items
+
+tests/distributed/test_ui_api.py::test_assets_served_with_security_headers[sqlite] PASSED [ 10%]
+tests/distributed/test_ui_api.py::test_assets_need_no_token_but_api_does[sqlite] PASSED [ 20%]
+tests/distributed/test_ui_api.py::test_every_console_endpoint_exists_in_router[sqlite] PASSED [ 30%]
+tests/distributed/test_ui_api.py::test_javascript_security_rules PASSED  [ 40%]
+tests/distributed/test_ui_api.py::test_both_languages_define_every_string PASSED [ 50%]
+tests/distributed/test_ui_api.py::test_static_accessibility_structure PASSED [ 60%]
+tests/distributed/test_ui_api.py::test_browser_operator_actions_reach_the_api[sqlite] PASSED [ 70%]
+tests/distributed/test_ui_api.py::test_browser_server_refuses_viewer_drain[sqlite] PASSED [ 80%]
+tests/distributed/test_ui_api.py::test_browser_keyboard_only_and_rtl[sqlite] PASSED [ 90%]
+tests/distributed/test_ui_api.py::test_browser_token_handling[sqlite] PASSED [100%]
+
+============================== 10 passed in 5.23s ==============================
