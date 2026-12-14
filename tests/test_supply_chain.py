@@ -115,3 +115,29 @@ def test_supply_chain_job_is_hash_pinned_and_least_privilege():
     blocks = [b for b in req.split("\n") if b and not b.startswith((" ", "#"))]
     assert all("==" in b for b in blocks)
     assert req.count("--hash=sha256:") >= len(pins)
+
+
+def _fake_dist(tmp_path, name, license_text, meta_extra=""):
+    di = tmp_path / f"{name}-1.0.dist-info"
+    (di / "licenses").mkdir(parents=True)
+    (di / "METADATA").write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: 1.0\nLicense-File: LICENSE\n{meta_extra}")
+    (di / "licenses" / "LICENSE").write_text(license_text)
+    from importlib import metadata
+    return metadata.PathDistribution(di)
+
+
+def test_license_detected_from_bundled_text_when_metadata_is_silent(tmp_path):
+    mit = ("Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+           "of this software and associated documentation files ...")
+    d = _fake_dist(tmp_path, "silentpkg", mit)
+    assert sc.license_of(d) == "MIT"
+    assert sc.license_provenance(d) == "license text in LICENSE"
+    assert sc.evaluate_license("silentpkg", sc.license_of(d), POLICY)[0] == "allow"
+
+
+def test_license_text_detection_refuses_gpl_family_and_unknown_text(tmp_path):
+    gpl = ("GNU GENERAL PUBLIC LICENSE Version 3 ... Permission is hereby granted, free of charge, "
+           "to any person obtaining a copy")  # a GPL text must never be laundered into MIT
+    assert sc.license_of(_fake_dist(tmp_path / "a", "gplpkg", gpl)) == "UNKNOWN"
+    assert sc.license_of(_fake_dist(tmp_path / "b", "oddpkg", "All rights reserved.")) == "UNKNOWN"
+    assert sc.evaluate_license("oddpkg", "UNKNOWN", POLICY)[0] == "fail"

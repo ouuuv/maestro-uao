@@ -85,7 +85,57 @@ def license_of(d: metadata.Distribution) -> str:
     lic = (md.get("License") or "").strip()
     if lic and "\n" not in lic and len(lic) <= 80:
         return lic
-    return "UNKNOWN"
+    detected = license_from_files(d)
+    return detected[0] if detected else "UNKNOWN"
+
+
+# Fallback for distributions that declare no license field but ship the license text (e.g.
+# setuptools 79.0.1: only "License-File: LICENSE"). Each signature is a verbatim sentence of the
+# canonical license text; a match is reported with its file as provenance, never silently.
+LICENSE_TEXT_SIGNATURES = [
+    ("MIT", "permission is hereby granted, free of charge, to any person obtaining a copy"),
+    ("Apache-2.0", "apache license version 2.0, january 2004"),
+    ("BSD-3-Clause", "neither the name of the copyright holder nor the names of its contributors may be used"),
+    ("ISC", "permission to use, copy, modify, and/or distribute this software for any purpose with or without fee"),
+]
+_GPL_FAMILY = ("gnu general public license", "gnu lesser general public license", "gnu affero general public license")
+
+
+def license_from_files(d: metadata.Distribution) -> tuple[str, str] | None:
+    """(SPDX id, provenance) detected from the distribution's License-File texts, or None.
+    Any GPL-family text makes detection refuse (returns None -> UNKNOWN -> policy failure)."""
+    names = d.metadata.get_all("License-File") or []
+    for name in names:
+        text = None
+        for candidate in (f"licenses/{name}", name):  # PEP 639 location first
+            try:
+                text = d.read_text(candidate)
+            except (OSError, ValueError):
+                text = None
+            if text:
+                break
+        if not text:
+            continue
+        flat = " ".join(text.lower().split())
+        if any(g in flat for g in _GPL_FAMILY):
+            return None
+        for spdx, sig in LICENSE_TEXT_SIGNATURES:
+            if sig in flat:
+                return spdx, f"license text in {name}"
+    return None
+
+
+def license_provenance(d: metadata.Distribution) -> str:
+    md = d.metadata
+    if md.get("License-Expression"):
+        return "License-Expression"
+    if any(c.startswith("License ::") and c.strip() != "License :: OSI Approved" for c in (md.get_all("Classifier") or [])):
+        return "classifier"
+    lic = (md.get("License") or "").strip()
+    if lic and "\n" not in lic and len(lic) <= 80:
+        return "License field"
+    detected = license_from_files(d)
+    return detected[1] if detected else "none"
 
 
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -204,7 +254,7 @@ def licenses_report() -> tuple[list[dict], int]:
         verdict, reason = evaluate_license(d.metadata["Name"], lic, policy)
         bad += verdict == "fail"
         rows.append({"name": d.metadata["Name"], "version": d.version, "license": lic,
-                     "verdict": verdict, "reason": reason})
+                     "license_source": license_provenance(d), "verdict": verdict, "reason": reason})
     return rows, bad
 
 

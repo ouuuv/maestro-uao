@@ -3,6 +3,7 @@
     "name": "iniconfig",
     "version": "2.3.1",
     "license": "MIT",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -10,6 +11,7 @@
     "name": "packaging",
     "version": "26.4",
     "license": "Apache-2.0 OR BSD-2-Clause",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -17,6 +19,7 @@
     "name": "pip",
     "version": "26.2.1",
     "license": "MIT",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -24,6 +27,7 @@
     "name": "pluggy",
     "version": "1.7.0",
     "license": "MIT",
+    "license_source": "classifier",
     "verdict": "allow",
     "reason": ""
   },
@@ -31,6 +35,7 @@
     "name": "psycopg",
     "version": "3.3.10",
     "license": "LGPL-3.0-only",
+    "license_source": "License-Expression",
     "verdict": "review-ok",
     "reason": "optional [postgres] extra; used unmodified as a dynamically imported library; not vendored or redistributed by this project (LGPL-3.0 section 4 obligations apply only to distributors of combined works)"
   },
@@ -38,6 +43,7 @@
     "name": "psycopg-binary",
     "version": "3.3.10",
     "license": "LGPL-3.0-only",
+    "license_source": "License-Expression",
     "verdict": "review-ok",
     "reason": "binary wheel of psycopg pulled by the optional [postgres] extra; same terms as psycopg; not redistributed"
   },
@@ -45,6 +51,7 @@
     "name": "Pygments",
     "version": "2.21.0",
     "license": "BSD-2-Clause",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -52,6 +59,7 @@
     "name": "pytest",
     "version": "9.2.0",
     "license": "MIT",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -59,6 +67,7 @@
     "name": "pytest-asyncio",
     "version": "1.5.0",
     "license": "Apache-2.0",
+    "license_source": "License-Expression",
     "verdict": "allow",
     "reason": ""
   },
@@ -66,6 +75,7 @@
     "name": "PyYAML",
     "version": "6.0.4",
     "license": "MIT",
+    "license_source": "classifier",
     "verdict": "allow",
     "reason": ""
   }
