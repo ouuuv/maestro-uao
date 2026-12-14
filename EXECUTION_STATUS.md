@@ -65,5 +65,7 @@
 ## بوابات غير مختبرة (UNTESTED_GATE)
 PostgreSQL عالي التوافر/failover، PITR، أجهزة/VMs متعددة، أجهزة OT حقيقية، التشفير عند السكون، SLO 99.9%، Production-Ready. لا يُدّعى أن النظام جاهز للإنتاج.
 
+العوائق الخارجية موثقة بسجلات كاملة (الاعتمادية، الدليل والطابع الزمني، المحاولات، البدائل، الإجراء الخارجي المطلوب، العمل المستقل) في [`docs/BLOCKERS.md`](docs/BLOCKERS.md): BLK-01 أجهزة/VMs متعددة، BLK-02 HA/DR لقاعدة الحالة، BLK-03 OT حقيقي، BLK-04 التشفير عند السكون، BLK-05 SLO، BLK-06 Production-Ready، BLK-07 تقييم نموذج لغوي حقيقي (UAO-X08-001)، BLK-08 معتمد بشري لـDONE. البيئة: مضيف واحد (2 vCPU، 7.8GB)، مستخدم غير مميز `uao_ws2`، بلا VMs/حاويات/sudo.
+
 ## سياسة الحالة
 لا يُعلَّم أي عنصر DONE في `spec/roadmap/status_log.csv` دون `acceptance_approver` بشري.
