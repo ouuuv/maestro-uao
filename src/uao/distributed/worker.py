@@ -73,8 +73,12 @@ class Worker:
         self.crashed = threading.Event()
         self.running: dict[str, TaskContext] = {}
         self._lock = threading.Lock()
+        # leased tasks not yet finished (counted from the moment the lease response arrives, before the
+        # executor thread registers in self.running, so drain never misses a just-leased task)
+        self._inflight = 0
+        self._slots = threading.Condition()
         self.stats = {"executed": 0, "reported": 0, "stale_discarded": 0, "buffered_while_offline": 0,
-                      "cp_unreachable": 0}
+                      "cp_unreachable": 0, "lease_requests": 0}
         self.cp_reachable = True
 
     # ------------------------------------------------------------ identity & buffer
@@ -110,7 +114,9 @@ class Worker:
     def run(self) -> None:
         threads = [threading.Thread(target=self._heartbeat_loop, daemon=True),
                    threading.Thread(target=self._forward_loop, daemon=True)]
-        threads += [threading.Thread(target=self._exec_loop, daemon=True) for _ in range(self.cfg.max_concurrency)]
+        # one lease long-poll per worker asking for all free slots (UAO-X10-007 part 2): N pollers per worker
+        # were all woken by every readiness notification and raced for the same task
+        threads.append(threading.Thread(target=self._exec_loop, daemon=True))
         for t in threads:
             t.start()
         self.stopped.wait()
@@ -122,7 +128,7 @@ class Worker:
     def drain_and_stop(self, timeout: float = 60) -> None:
         self.draining.set()
         end = time.time() + timeout
-        while time.time() < end and (self.running or self._pending()):
+        while time.time() < end and (self.running or self._inflight or self._pending()):
             self._forward_once()
             time.sleep(0.1)
         try:
@@ -158,10 +164,29 @@ class Worker:
                     self.stopped.set()
             self.stopped.wait(self.cfg.heartbeat_s)
 
+    def _free_slots(self, timeout: float = 0.5) -> int:
+        with self._slots:
+            self._slots.wait_for(lambda: self._inflight < self.cfg.max_concurrency or self.stopped.is_set()
+                                 or self.draining.is_set(), timeout=timeout)
+            return max(0, self.cfg.max_concurrency - self._inflight)
+
+    def _run_slot(self, task: dict) -> None:
+        try:
+            self._execute(task)
+        finally:
+            with self._slots:
+                self._inflight -= 1
+                self._slots.notify_all()
+
     def _exec_loop(self) -> None:
+        """Lease dispatcher: long-polls for up to `free slots` tasks and runs each on its own thread."""
         while not self.stopped.is_set() and not self.draining.is_set():
+            free = self._free_slots()
+            if free <= 0:
+                continue
             try:
-                resp = self.client.post("/v1/nodes/lease", {"wait_s": self.cfg.poll_wait_s, "max_tasks": 1},
+                self.stats["lease_requests"] += 1
+                resp = self.client.post("/v1/nodes/lease", {"wait_s": self.cfg.poll_wait_s, "max_tasks": free},
                                         timeout=self.cfg.poll_wait_s + 10)
                 self.cp_reachable = True
             except ConnectionError:
@@ -174,8 +199,11 @@ class Worker:
                     self.draining.set()
                 self.stopped.wait(1.0)
                 continue
-            for task in resp.get("tasks", []):
-                self._execute(task)
+            for task in resp.get("tasks", []):  # the CP never returns more than max_tasks
+                with self._slots:
+                    self._inflight += 1
+                threading.Thread(target=self._run_slot, args=(task,), daemon=True,
+                                 name=f"task-{task['task_id']}").start()
 
     def _execute(self, task: dict) -> None:
         ctx = TaskContext(task, checkpoint_cb=self._checkpoint)

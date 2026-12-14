@@ -272,7 +272,7 @@ class ControlPlane:
         deadline = time.time() + wait
         while True:
             seen = self.svc.ready_seq()  # read before claiming so a notification in between is not lost
-            tasks = self.svc.claim(p, max_tasks=int(b.get("max_tasks", 1)))
+            tasks = self.svc.claim(p, max_tasks=max(1, min(64, int(b.get("max_tasks", 1)))))
             remaining = deadline - time.time()
             if tasks or remaining <= 0 or self._stop.is_set():
                 return {"tasks": tasks}
