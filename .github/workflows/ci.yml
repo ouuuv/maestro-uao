@@ -94,3 +94,20 @@ jobs:
         with:
           name: supply-chain-evidence
           path: supply-chain
+  clean-install:
+    # Runs the "bash install-test" blocks of docs/INSTALL.md verbatim: new venv, non-editable
+    # pip install ., control plane + worker, workflow, audit, backup, drain (B-13-CLEAN-INSTALL).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: mkdir -p clean-install && python tools/install_check.py --report clean-install/report.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: clean-install-evidence
+          path: clean-install
