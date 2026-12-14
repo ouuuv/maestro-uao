@@ -12,10 +12,10 @@ on:
         description: "seconds per step"
         default: "20"
   pull_request:
-    paths: ["benchmarks/distributed_load.py", ".github/workflows/benchmark.yml"]
+    paths: ["benchmarks/distributed_load.py", "src/uao/distributed/**", ".github/workflows/benchmark.yml"]
   push:
     branches: [main]
-    paths: ["benchmarks/distributed_load.py", ".github/workflows/benchmark.yml"]
+    paths: ["benchmarks/distributed_load.py", "src/uao/distributed/**", ".github/workflows/benchmark.yml"]
 permissions:
   contents: read
 concurrency:

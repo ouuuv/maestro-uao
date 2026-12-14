@@ -83,9 +83,9 @@ class LocalCluster:
     def worker(self, tenant: str, capabilities: list[str], *, pool: str = "default", labels: dict | None = None,
                trust: str = "standard", concurrency: int = 2, version: str | None = None, **kw: Any) -> Worker:
         tok = self.enrollment(tenant, pool, labels, trust)
+        kw = {"poll_wait_s": 0.3, "heartbeat_s": 0.5, "forward_s": 0.2, **kw}  # fast defaults, overridable
         cfg = WorkerConfig(cp_urls=self.urls, state_dir=tempfile.mkdtemp(dir=self.workdir, prefix="w-"),
-                           enrollment_token=tok, capabilities=capabilities, max_concurrency=concurrency,
-                           poll_wait_s=0.3, heartbeat_s=0.5, forward_s=0.2, **kw)
+                           enrollment_token=tok, capabilities=capabilities, max_concurrency=concurrency, **kw)
         if version:
             cfg.version = version
         w = Worker(cfg).start_background()

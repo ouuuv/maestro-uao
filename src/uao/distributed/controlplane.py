@@ -55,6 +55,8 @@ class ControlPlane:
         self._threads: list[threading.Thread] = []
         self.loop_errors = 0
         self.db_available = True
+        self.listening = False  # PostgreSQL LISTEN for readiness from other replicas is connected
+        self.listen_errors = 0
         self._routes()
         for ext in extensions or []:
             ext.install(self)
@@ -66,16 +68,46 @@ class ControlPlane:
         t = threading.Thread(target=self._loop, name="cp-loop", daemon=True)
         t.start()
         self._threads.append(t)
+        if self.db.dialect == "postgresql":
+            # cross-replica readiness: a task made READY on the replica owning its partition wakes lease
+            # long-polls waiting on any replica (ADR-0024). SQLite is single-replica, local wakeups suffice.
+            self.svc.ready_broadcast = self._pg_notify_ready
+            lt = threading.Thread(target=self._listen_loop, name="cp-listen", daemon=True)
+            lt.start()
+            self._threads.append(lt)
         return self
 
     def stop(self) -> None:
         self._stop.set()
+        self.svc.notify_ready(broadcast=False)  # release waiting long-polls promptly
         self.srv.shutdown()
         self.srv.server_close()
         try:
             self.svc.leases.release_all()
         except Exception:
             pass  # best-effort on shutdown; leases expire by TTL anyway
+
+    def _pg_notify_ready(self) -> None:
+        with self.db.tx(lock=False) as c:
+            c.execute("SELECT pg_notify('uao_ready', ?)", (self.member_id,))
+
+    def _listen_loop(self) -> None:
+        import psycopg
+        while not self._stop.is_set():
+            try:
+                with psycopg.connect(self.db.dsn, autocommit=True,
+                                     connect_timeout=int(self.db.connect_timeout)) as conn:
+                    conn.execute("LISTEN uao_ready")
+                    self.listening = True
+                    while not self._stop.is_set():
+                        for n in conn.notifies(timeout=1.0):
+                            if n.payload != self.member_id:
+                                self.svc.notify_ready(broadcast=False)
+            except Exception:  # connection lost: waiters fall back to lease_recheck_s until reconnected
+                self.listen_errors += 1
+            finally:
+                self.listening = False
+            self._stop.wait(1.0)
 
     def _loop(self) -> None:
         last_lease = 0.0
@@ -235,10 +267,13 @@ class ControlPlane:
         wait = max(0.0, min(30.0, float(b.get("wait_s", 0))))
         deadline = time.time() + wait
         while True:
+            seen = self.svc.ready_seq()  # read before claiming so a notification in between is not lost
             tasks = self.svc.claim(p, max_tasks=int(b.get("max_tasks", 1)))
-            if tasks or time.time() >= deadline or self._stop.is_set():
+            remaining = deadline - time.time()
+            if tasks or remaining <= 0 or self._stop.is_set():
                 return {"tasks": tasks}
-            time.sleep(0.05)
+            # sleep until tasks may have become claimable instead of re-querying every 50 ms (ADR-0024)
+            self.svc.wait_ready(seen, min(self.cfg.lease_recheck_s, remaining))
 
     def _spans(self, q: Request) -> Any:
         p = self.principal(q)
