@@ -1,0 +1,71 @@
+name: load-benchmark
+# UAO-X10-003 / ADR-0022: stepped open-loop load benchmark (p50/p95/p99, throughput, CPU/RSS, recovery).
+# Not a required check: results depend on shared runner hardware. Single host only (GitHub-hosted runner);
+# it does not prove multi-host capacity. Raw JSON is uploaded as an artifact and committed as evidence.
+on:
+  workflow_dispatch:
+    inputs:
+      rates:
+        description: "comma-separated offered rates (workflows/s)"
+        default: "2,5,10,20,40"
+      duration:
+        description: "seconds per step"
+        default: "20"
+  pull_request:
+    paths: ["benchmarks/distributed_load.py", ".github/workflows/benchmark.yml"]
+  push:
+    branches: [main]
+    paths: ["benchmarks/distributed_load.py", ".github/workflows/benchmark.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: load-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [sqlite, postgresql]
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+        env:
+          POSTGRES_USER: uao
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: uao
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U uao" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RATES: ${{ inputs.rates || '2,5,10,20,40' }}
+      DURATION: ${{ inputs.duration || '20' }}
+      BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e .[postgres]
+      - shell: bash
+        run: |
+          mkdir -p load-evidence
+          if [ "$BACKEND" = postgresql ]; then
+            DSN=postgresql://uao:ci-only-not-a-secret@127.0.0.1:5432/uao
+          else
+            DSN=""
+          fi
+          lscpu > load-evidence/lscpu.txt || true
+          python benchmarks/distributed_load.py --rates "$RATES" --duration "$DURATION" --task-timeout 5 \
+            --kill-worker-step 3 --pg-dsn "$DSN" -o "load-evidence/load-$BACKEND.json" \
+            | tee "load-evidence/load-$BACKEND.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: load-benchmark-${{ matrix.backend }}
+          path: load-evidence
