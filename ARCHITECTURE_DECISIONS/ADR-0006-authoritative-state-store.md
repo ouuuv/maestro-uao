@@ -24,3 +24,8 @@
 ## العواقب
 - الاختبارات تُشغَّل على SQLite دائماً، وعلى PostgreSQL عند ضبط `UAO_TEST_PG_DSN` (CI يشغّل خدمة PostgreSQL).
 - HA لقاعدة البيانات (replica/failover) خارج نطاق ما يمكن اختباره هنا؛ موثق كبوابة غير مختبرة.
+
+## تحديث (المرحلة 2)
+- كشف CI أن SQLite لا يحتمل تجميد نسخة CP تمسك قفل الكتابة (تتوقف كل النسخ)، وهذا يؤكد قرار حصر SQLite في التطوير. اختبار split-brain أصبح مشروطاً بـ PostgreSQL.
+- على PostgreSQL: `idle_in_transaction_session_timeout` و`statement_timeout` على كل اتصال، حتى لا تحجز نسخة متجمدة أقفال الصفوف إلى الأبد.
+- النسخ الاحتياطي المنطقي والاستعادة منفذان ومختبران (`src/uao/distributed/backup.py`)، أما PITR فغير مختبر.

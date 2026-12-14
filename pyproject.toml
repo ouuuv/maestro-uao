@@ -14,6 +14,7 @@ dependencies = []  # the kernel is pure standard library
 [project.optional-dependencies]
 yaml = ["PyYAML>=6"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6"]
+postgres = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
 uao = "uao.cli:main"
@@ -26,3 +27,4 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["distributed: multi-process distributed-system tests (slower)"]
