@@ -1,0 +1,16 @@
+# CI on main 7d7668f (merge of PR #2), all required checks
+source: gh api repos/uooouy/maestro-uao/commits/7d7668f/check-runs
+distributed-postgres	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949397/job/151390283228
+test (3.13)	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949397/job/151390283152
+codeql (python)	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949498/job/151390283136
+test (3.12)	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949397/job/151390283083
+integrity	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949397/job/151390283065
+test (3.11)	success	https://github.com/uooouy/maestro-uao/actions/runs/49210949397/job/151390282767
+
+# CI on main b899e2b (merge of PR #9)
+test (3.11)	completed	success	https://github.com/uooouy/maestro-uao/actions/runs/49211722848/job/151392727890
+integrity	completed	success	https://github.com/uooouy/maestro-uao/actions/runs/49211722848/job/151392727884
+test (3.13)	completed	success	https://github.com/uooouy/maestro-uao/actions/runs/49211722848/job/151392727847
+test (3.12)	completed	success	https://github.com/uooouy/maestro-uao/actions/runs/49211722848/job/151392727828
+codeql (python)	completed	success	https://github.com/uooouy/maestro-uao/actions/runs/49211722855/job/151392727658
+distributed-postgres	in_progress		https://github.com/uooouy/maestro-uao/actions/runs/49211722848/job/151392727548
