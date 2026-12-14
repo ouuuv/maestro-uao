@@ -171,23 +171,27 @@ def test_static_accessibility_structure():
 
 
 # ---------------------------------------------------------------------------------------------- browser e2e
-@pytest.fixture(scope="module")
-def browser():
-    required = os.environ.get("UAO_REQUIRE_BROWSER") == "1"
+def _launch_chromium():
+    """(playwright, browser), or (None, reason) when the browser stack is unavailable."""
     try:
         from playwright.sync_api import sync_playwright
-    except ImportError:
-        if required:
-            raise
-        pytest.skip("playwright not installed (browser e2e runs in the CI job ui-e2e)")
+    except ImportError as e:
+        return None, f"playwright not installed ({e}); the browser e2e runs in the CI job ui-e2e"
     pw = sync_playwright().start()
     try:
-        b = pw.chromium.launch()
+        return pw, pw.chromium.launch()
     except Exception as e:  # browser binaries missing
         pw.stop()
-        if required:
-            raise
-        pytest.skip(f"chromium not available: {e}")
+        return None, f"chromium not available: {e}"
+
+
+@pytest.fixture(scope="module")
+def browser():
+    pw, b = _launch_chromium()
+    if pw is None:
+        if os.environ.get("UAO_REQUIRE_BROWSER") == "1":
+            pytest.fail(f"UAO_REQUIRE_BROWSER=1 but {b}")
+        pytest.skip(b)
     yield b
     b.close()
     pw.stop()
