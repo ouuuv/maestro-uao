@@ -98,10 +98,21 @@ class Database:
             self.dialect = "sqlite"
             self.path = dsn[len("sqlite:///"):] if dsn.startswith("sqlite:///") else dsn
         self._local = threading.local()
+        # Connection pool (UAO-X10-007 part 3, ADR-0027). The HTTP front end is thread-per-request, so a
+        # purely thread-local connection meant a fresh PostgreSQL connect (TCP + auth + backend fork) for
+        # almost every request. Connections are now checked out for the outermost transaction and returned
+        # to a bounded LIFO idle list afterwards; ``_conn()`` called outside a transaction still pins the
+        # connection to the calling thread (backups, migrations).
+        self.pool_max_idle = int(os.environ.get("UAO_DB_POOL_MAX_IDLE", 16))
+        self._idle: list[Any] = []
+        self._pool_lock = threading.Lock()
+        self.pool_stats = {"connects": 0, "reused": 0, "returned": 0, "discarded": 0, "stale_retries": 0}
 
     # -- connections -------------------------------------------------
     def _connect(self) -> Any:
         try:
+            with self._pool_lock:
+                self.pool_stats["connects"] += 1
             if self.dialect == "postgresql":
                 import psycopg
                 conn = psycopg.connect(self.dsn, autocommit=True, connect_timeout=int(self.connect_timeout),
@@ -117,17 +128,69 @@ class Database:
         except Exception as exc:
             raise DatabaseUnavailable(f"state store unavailable: {type(exc).__name__}") from exc
 
+    def _healthy(self, conn: Any) -> bool:
+        try:
+            if self.dialect == "postgresql":
+                from psycopg.pq import TransactionStatus
+                return (not conn.closed and not conn.broken
+                        and conn.info.transaction_status == TransactionStatus.IDLE)
+            return not conn.in_transaction
+        except Exception:
+            return False
+
+    def _checkout(self) -> tuple[Any, bool]:
+        """Return (connection, reused). Reused connections may have been closed by the server while idle."""
+        with self._pool_lock:
+            while self._idle:
+                conn = self._idle.pop()
+                if self._healthy(conn):
+                    self.pool_stats["reused"] += 1
+                    return conn, True
+                self.pool_stats["discarded"] += 1
+        return self._connect(), False
+
     def _conn(self) -> Any:
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = self._connect()
+            conn, reused = self._checkout()
             self._local.conn = conn
+            self._local.reused = reused
+            if getattr(self._local, "depth", 0) == 0:
+                self._local.pinned = True  # used outside tx(): keep it for this thread (old behaviour)
         return conn
+
+    def _release(self) -> None:
+        """Return the thread's connection to the pool after its outermost transaction."""
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if conn is None:
+            return
+        if self._healthy(conn):
+            with self._pool_lock:
+                if len(self._idle) < self.pool_max_idle:
+                    self._idle.append(conn)
+                    self.pool_stats["returned"] += 1
+                    return
+                self.pool_stats["discarded"] += 1
+        try:
+            conn.close()
+        except Exception:
+            pass  # connection already closed
 
     def _drop_conn(self) -> None:
         conn = getattr(self._local, "conn", None)
         self._local.conn = None
+        self._local.pinned = False
         if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass  # connection already closed
+
+    def _flush_idle(self) -> None:
+        with self._pool_lock:
+            idle, self._idle = self._idle, []
+        for conn in idle:
             try:
                 conn.close()
             except Exception:
@@ -135,9 +198,23 @@ class Database:
 
     def close(self) -> None:
         self._drop_conn()
+        self._flush_idle()
 
     @contextmanager
     def tx(self, *, lock: bool = True, readonly: bool = False) -> Iterator[Cursor]:
+        """Run a transaction (see :meth:`_tx`). The connection is held only for the outermost transaction."""
+        local = self._local
+        local.depth = getattr(local, "depth", 0) + 1
+        try:
+            with self._tx(lock=lock, readonly=readonly) as cur:
+                yield cur
+        finally:
+            local.depth -= 1
+            if local.depth == 0 and not getattr(local, "pinned", False):
+                self._release()
+
+    @contextmanager
+    def _tx(self, *, lock: bool = True, readonly: bool = False) -> Iterator[Cursor]:
         """Run a transaction. Connection-level failures surface as DatabaseUnavailable.
 
         On SQLite every non-readonly transaction takes the write lock up-front (BEGIN IMMEDIATE),
@@ -151,8 +228,24 @@ class Database:
                 raw = conn.cursor()
                 raw.execute("BEGIN")
             except psycopg.OperationalError as exc:
+                stale = getattr(self._local, "reused", False) and getattr(self._local, "depth", 0) <= 1
                 self._drop_conn()
-                raise DatabaseUnavailable(str(exc).splitlines()[0] if str(exc) else "pg error") from exc
+                if not stale:
+                    raise DatabaseUnavailable(str(exc).splitlines()[0] if str(exc) else "pg error") from exc
+                # A pooled connection went stale while idle (server restart, idle kill). Nothing has been
+                # sent inside a transaction yet, so retrying BEGIN once on a fresh connection is safe; the
+                # other idle connections are presumed stale as well.
+                with self._pool_lock:
+                    self.pool_stats["stale_retries"] += 1
+                self._flush_idle()
+                try:
+                    conn = self._connect()
+                    self._local.conn, self._local.reused = conn, False
+                    raw = conn.cursor()
+                    raw.execute("BEGIN")
+                except psycopg.OperationalError as exc2:
+                    self._drop_conn()
+                    raise DatabaseUnavailable(str(exc2).splitlines()[0] if str(exc2) else "pg error") from exc2
             try:
                 yield Cursor(raw, self.dialect)
                 raw.execute("COMMIT")
