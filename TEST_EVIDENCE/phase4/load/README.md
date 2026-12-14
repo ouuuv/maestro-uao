@@ -24,7 +24,7 @@
 
 ## التشغيل المرجعي (SQLite)
 
-- الالتزام: `13825d4` (الكود التشغيلي `src/` و`pyproject.toml` مطابقان لـ`e116a14`؛ `git diff --stat 13825d4 e116a14 -- src pyproject.toml` فارغ). السكربت بنسخته في هذا الـPR (sha256 `08054f4c…`).
+- الالتزام: `13825d4` (الكود التشغيلي `src/` و`pyproject.toml` مطابقان لـ`e116a14`؛ `git diff --stat 13825d4 e116a14 -- src pyproject.toml` فارغ). السكربت بنسخته في هذا الـPR (sha256 `08054f4c…`). بعد التشغيلين أُزيل استيراد غير مستخدم (`wait_for`، تنبيه CodeQL 64) فصار sha256 `ae7412e9…`؛ لا تغيير سلوكي.
 - البيئة: Python 3.14.8، Linux 6.1 x86_64، 2 vCPU، 7.8 GB RAM، بلا VMs/Docker، **مضيف واحد**.
 - الطوبولوجيا: مستوى تحكمي واحد + عاملان × تزامن 8، 8 أقسام، SQLite (WAL) على القرص المحلي.
 - المعاملات: `--rates 2,5,10,20,40,60,80 --duration 20 --work-s 0.05 --task-timeout 5 --kill-worker-step 3`.

@@ -42,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from uao.distributed.db import Database  # noqa: E402
-from uao.distributed.harness import ProcCluster, fresh_database, wait_for  # noqa: E402
+from uao.distributed.harness import ProcCluster, fresh_database  # noqa: E402
 
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELED")
 
