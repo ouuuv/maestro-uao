@@ -1,0 +1,224 @@
+# docs/INSTALL.md clean-install check
+commit: 8039068e57e42ea62d6af82807bc1b261ac97933
+platform: Linux-6.1.155-x86_64-with-glibc2.43; python 3.14.8; single host; 2 CPU
+steps: 7; result: PASS; duration: 8.0s
+command: python tools/install_check.py
+
+### install-test step 1/7
+uao installed: $TMP/home/venv/bin/uao
+### install-test step 2/7
+{
+  "health": {
+    "ok": true,
+    "member": "cp-1"
+  },
+  "ready": {
+    "ready": true,
+    "member": "cp-1",
+    "held_partitions": 16
+  }
+}
+{
+  "kind": "user",
+  "id": "bootstrap-admin",
+  "tenant_id": "*",
+  "roles": [
+    "platform_admin"
+  ],
+  "attrs": {},
+  "permissions": [
+    "*"
+  ]
+}
+### install-test step 3/7
+{
+  "token_id": "enr_282c32966365",
+  "expires_at": 1797229349.6097548,
+  "token_file": "$TMP/home/demo.enroll"
+}
+[
+  {
+    "node_id": "node_713339c6fe4546bd",
+    "tenant_id": "demo",
+    "pool": "default",
+    "labels": {
+      "pool": "default",
+      "trust": "standard"
+    },
+    "capabilities": [
+      "echo",
+      "sleep"
+    ],
+    "resources": {
+      "cpus": 2,
+      "load1": 0.1083984375,
+      "mem_available_kb": 7687044,
+      "pid": 112,
+      "running": 0
+    },
+    "version": "0.1.0",
+    "status": "ACTIVE",
+    "max_concurrency": 2,
+    "registered_at": 1797225749.7560728,
+    "last_heartbeat": 1797225749.7596018,
+    "enrolled_with": "enr_282c32966365",
+    "running": 0
+  }
+]
+### install-test step 4/7
+{
+  "token_id": "tok_ea7aad2428d0",
+  "token_file": "$TMP/home/alice.token"
+}
+{
+  "workflow_id": "wf_6f4832057d0d4e2193790d077601a7c5",
+  "tenant_id": "demo",
+  "part": 8,
+  "name": "hello",
+  "status": "SUCCEEDED",
+  "spec": {
+    "name": "hello",
+    "tasks": [
+      {
+        "capability": "echo",
+        "constraints": {},
+        "input": {
+          "msg": "hello"
+        },
+        "name": "greet"
+      },
+      {
+        "capability": "sleep",
+        "constraints": {},
+        "deps": [
+          "greet"
+        ],
+        "input": {
+          "seconds": 0.1
+        },
+        "name": "pause"
+      }
+    ]
+  },
+  "created_by": "alice",
+  "created_at": 1797225750.553526,
+  "updated_at": 1797225751.10458,
+  "deadline": null,
+  "priority": 0,
+  "version": 1,
+  "result": {
+    "greet": {
+      "attempt": 1,
+      "echo": {
+        "msg": "hello"
+      }
+    },
+    "pause": {
+      "slept": 0.1
+    }
+  },
+  "reason": "all tasks succeeded",
+  "request_key": null,
+  "trace_id": "00-37a28083afa56cb9180a626f630f9674-59c5cbd2dadf81ea-01",
+  "dirty": 0,
+  "next_check": 0.0,
+  "tasks": [
+    {
+      "task_id": "t_3428c3bf371b4865a822b36d77b0221a",
+      "workflow_id": "wf_6f4832057d0d4e2193790d077601a7c5",
+      "tenant_id": "demo",
+      "part": 8,
+      "name": "greet",
+      "capability": "echo",
+      "status": "SUCCEEDED",
+      "deps": [],
+      "input": {
+        "msg": "hello"
+      },
+      "output": {
+        "attempt": 1,
+        "echo": {
+          "msg": "hello"
+        }
+      },
+      "error": null,
+      "constraints": {},
+      "idempotent": 1,
+      "idem_key": "10efdee7e1fcc2e38f9c65d8483151f586b0f3d2dbed178e93c29923779c6682",
+      "attempts": 1,
+      "max_attempts": 3,
+      "retry_at": null,
+      "lease_owner": "node_713339c6fe4546bd",
+      "lease_epoch": 1,
+      "lease_until": null,
+      "priority": 0,
+      "timeout_s": 60.0,
+      "compensation": null,
+      "fallback": null,
+      "requires_approval": 0,
+      "checkpoint": null,
+      "cancel_requested": 0,
+      "kind": "normal",
+      "reason": "dependencies satisfied",
+      "created_at": 1797225750.553526,
+      "updated_at": 1797225750.618625,
+      "version": 3
+    },
+    {
+      "task_id": "t_ccc824921c76481a8b7c7117d0ebc3c1",
+      "workflow_id": "wf_6f4832057d0d4e2193790d077601a7c5",
+      "tenant_id": "demo",
+      "part": 8,
+      "name": "pause",
+      "capability": "sleep",
+      "status": "SUCCEEDED",
+      "deps": [
+        "greet"
+      ],
+      "input": {
+        "seconds": 0.1
+      },
+      "output": {
+        "slept": 0.1
+      },
+      "error": null,
+      "constraints": {},
+      "idempotent": 1,
+      "idem_key": "aca0eddaa371b2e33df3b779543f05448fedb8402dadfae5d147707ee26e8924",
+      "attempts": 1,
+      "max_attempts": 3,
+      "retry_at": null,
+      "lease_owner": "node_713339c6fe4546bd",
+      "lease_epoch": 1,
+      "lease_until": null,
+      "priority": 0,
+      "timeout_s": 60.0,
+      "compensation": null,
+      "fallback": null,
+      "requires_approval": 0,
+      "checkpoint": null,
+      "cancel_requested": 0,
+      "kind": "normal",
+      "reason": "dependencies satisfied",
+      "created_at": 1797225750.553526,
+      "updated_at": 1797225750.9718363,
+      "version": 3
+    }
+  ]
+}
+### install-test step 5/7
+{
+  "ok": true,
+  "records": 6,
+  "broken_at": null
+}
+[]
+### install-test step 6/7
+{"ok": true, "rows": 69, "schema_version": 2, "duration_s": 0.008}
+{"ok": true, "corrupt_tables": []}
+### install-test step 7/7
+{
+  "node_id": "node_713339c6fe4546bd",
+  "status": "DRAINING"
+}
+### install-test OK

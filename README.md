@@ -45,6 +45,8 @@ pip install -e .            # Python >= 3.11, zero runtime dependencies
 python examples/quickstart.py
 ```
 
+لتشغيل عنقود موزع (مستوى تحكمي + عامل) وإدارته بالأمر `uao`، انظر [`docs/INSTALL.md`](docs/INSTALL.md) — خطواته مختبرة آلياً في CI.
+
 ```python
 import asyncio
 from uao import Orchestrator, VirtualAgent, quick_manifest
