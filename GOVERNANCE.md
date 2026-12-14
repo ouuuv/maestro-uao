@@ -9,7 +9,7 @@
 | Maintainers / execution agents | listed in CODEOWNERS | Implementation within accepted ADRs, PR review, CI |
 | Security contact | via private advisories | Vulnerability triage and disclosure |
 
-Execution agents may mark Work Items `IN_PROGRESS`/`IN_REVIEW` with evidence. Only the project owner (or a delegated acceptance approver recorded in `spec/roadmap/status_log.csv`) may mark an item `DONE`.
+Execution agents may mark Work Items `IN_PROGRESS`/`IN_REVIEW` with evidence, and may mark an item `DONE` when its full scope is implemented, its acceptance criteria hold, the tests pass, the evidence is reproducible, and an **independent** review is recorded in `independent_review` (ADR-0030). A human `acceptance_approver` is optional metadata, not a gate. Operational, safety, production-change, legal and financial approvals are unaffected and remain required wherever policy demands them.
 
 ## ADR process
 

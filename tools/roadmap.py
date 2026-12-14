@@ -34,6 +34,20 @@ ACTIVE_FIELDS = ["work_id", "origin", "phase", "phase_name", "title", "acceptanc
                  "percent_complete", "evidence", "blocked_by", "updated_at", "mandate_ref", "change_ref"]
 STATUSES = {"NOT_STARTED", "PROPOSED", "READY", "IN_PROGRESS", "BLOCKED", "IN_REVIEW", "DONE",
             "REJECTED", "DEFERRED", "REOPENED"}
+_REVIEW_GATE = None
+
+
+def review_problems(raw: str) -> list[str]:
+    """ADR-0030 review gate, shared with tools/status_log.py (single implementation)."""
+    global _REVIEW_GATE
+    if _REVIEW_GATE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_status_log_review_gate", Path(__file__).with_name("status_log.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REVIEW_GATE = module.review_problems
+    return _REVIEW_GATE(raw)
 
 
 def split_deps(raw: str) -> list[str]:
@@ -121,8 +135,9 @@ def build() -> list[dict[str, str]]:
             raise SystemExit(f"status_log references unknown work id {e['work_id']}")
         if e["status"] not in STATUSES:
             raise SystemExit(f"status_log: invalid status {e['status']!r}")
-        if e["status"] == "DONE" and not e.get("acceptance_approver"):
-            raise SystemExit(f"status_log: {e['work_id']} DONE without acceptance_approver")
+        if e["status"] == "DONE":
+            for problem in review_problems(e.get("independent_review") or ""):
+                raise SystemExit(f"status_log: {e['work_id']} DONE review invalid: {problem}")
         r["status"], r["percent_complete"] = e["status"], e["percent_complete"]
         r["evidence"], r["updated_at"] = e["evidence"], e["updated_at"]
         r["blocked_by"] = e.get("blocked_by", "")
