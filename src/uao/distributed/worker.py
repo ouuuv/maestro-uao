@@ -17,6 +17,7 @@ discarded locally (the new holder's result is authoritative).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -207,6 +209,7 @@ class Worker:
 
     def _execute(self, task: dict) -> None:
         ctx = TaskContext(task, checkpoint_cb=self._checkpoint)
+        ctx.artifact_cb = self._put_artifact
         with self._lock:
             self.running[task["task_id"]] = ctx
         renew_stop = threading.Event()
@@ -255,6 +258,21 @@ class Worker:
             except ConnectionError:
                 # partitioned: keep working; the report is buffered and forwarded later
                 pass
+
+    def _put_artifact(self, ctx: TaskContext, name: str, data: bytes, media_type: str) -> dict:
+        q = urllib.parse.urlencode({"lease_epoch": ctx.task["lease_epoch"], "name": name, "media_type": media_type})
+        try:
+            out = self.client.request("POST", f"/v1/tasks/{ctx.task['task_id']}/artifacts?{q}", raw=data,
+                                      headers={"X-UAO-SHA256": hashlib.sha256(data).hexdigest()})
+        except ConnectionError as e:
+            raise HandlerError(f"artifact upload failed: {e}", category="unavailable") from e
+        except HTTPError as e:
+            if e.status == 409:
+                ctx.lease_lost.set()
+            raise HandlerError(f"artifact rejected: {e.code}", category="transient" if e.status >= 500 else
+                               "permanent", retryable=e.status >= 500) from e
+        self.stats["artifacts_uploaded"] = self.stats.get("artifacts_uploaded", 0) + 1
+        return out
 
     def _checkpoint(self, ctx: TaskContext, state: Any) -> None:
         try:

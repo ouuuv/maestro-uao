@@ -142,9 +142,17 @@ CREATE TABLE IF NOT EXISTS plans (
   validation TEXT NOT NULL, created_by TEXT, created_at {TS}, workflow_id TEXT, plan_hash TEXT NOT NULL);
 """
 
+V3 = """
+ALTER TABLE artifacts ADD COLUMN created_by TEXT;
+ALTER TABLE artifacts ADD COLUMN provenance TEXT;
+CREATE INDEX IF NOT EXISTS ix_artifacts_wf ON artifacts(tenant_id, workflow_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_artifacts_task ON artifacts(tenant_id, task_id);
+"""
+
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "core distributed state", lambda d: V1.format(**_TYPES[d]) + AUDIT_GUARD[d]),
     (2, "enterprise, human tasks, planning, task policies", lambda d: V2.format(**_TYPES[d])),
+    (3, "artifact provenance (UAO-X04-001)", lambda d: V3),
 ]
 
 

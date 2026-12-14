@@ -48,6 +48,15 @@ class TaskContext:
         if self.cancelled.wait(seconds):
             raise HandlerError("canceled", category="canceled", retryable=False)
 
+    def put_artifact(self, name: str, data: bytes, media_type: str = "application/octet-stream") -> dict:
+        """Upload an artifact for this task through the node's current lease (UAO-X04-001, ADR-0029)."""
+        cb = getattr(self, "artifact_cb", None)
+        if cb is None:
+            raise HandlerError("artifact upload unavailable in this context", category="permanent", retryable=False)
+        if not isinstance(data, (bytes, bytearray)):
+            raise HandlerError("artifact data must be bytes", category="permanent", retryable=False)
+        return cb(self, name, bytes(data), media_type)
+
 
 # ---------------------------------------------------------------- simple handlers
 def echo(ctx: TaskContext) -> Any:
@@ -220,8 +229,16 @@ def sandbox(ctx: TaskContext) -> Any:
             "stderr": p.stderr[-8192:].decode(errors="replace"), "isolation": os.path.basename(cmd[0])}
 
 
+def artifact_write(ctx: TaskContext) -> Any:
+    """Store ``input.content`` (text) as an artifact named ``input.name``; returns its id and digest."""
+    meta = ctx.put_artifact(str(ctx.input.get("name", "output.txt")), str(ctx.input.get("content", "")).encode(),
+                            str(ctx.input.get("media_type", "text/plain")))
+    return {"artifact_id": meta["artifact_id"], "sha256": meta["sha256"], "size": meta["size"]}
+
+
 BUILTIN_HANDLERS: dict[str, Callable[[TaskContext], Any]] = {
     "echo": echo, "sleep": sleep, "flaky": flaky, "fail": fail, "compute": compute, "steps": steps,
     "effect.idempotent": effect_idempotent, "effect.raw": effect_raw,
     "model.chat": model_chat, "model.chat.secondary": model_chat_secondary, "sandbox.exec": sandbox,
+    "artifact.write": artifact_write,
 }
