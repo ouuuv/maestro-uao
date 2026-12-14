@@ -1,0 +1,111 @@
+"""Supply-chain tooling (UAO-X09-005, ADR-0021)."""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("supply_chain", ROOT / "tools/supply_chain.py")
+sc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sc)
+POLICY = json.loads((ROOT / "tools/license_policy.json").read_text(encoding="utf-8"))
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(ROOT / "tools/supply_chain.py"), *args], capture_output=True, text=True)
+
+
+def test_repository_has_no_unallowlisted_secrets():
+    r = run("secrets")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_secret_patterns_detect_real_shapes():
+    # Built at runtime so this file itself never contains a matching literal.
+    samples = {
+        "private-key": "-----BEGIN " + "RSA PRIVATE KEY-----",
+        "aws-access-key-id": "AKIA" + "ABCDEFGHIJKLMNOP",
+        "github-token": "ghp_" + "a" * 36,
+        "slack-token": "xoxb-" + "1234567890-abcdef",
+        "openai-style-key": "sk-" + "Z" * 32,
+        "stripe-live-key": "sk_live_" + "q" * 24,
+        "google-api-key": "AIza" + "B" * 35,
+    }
+    for kind, text in samples.items():
+        hits = sc.scan_text("x.py", f"value = {text!r}")
+        assert [h["kind"] for h in hits].count(kind) >= 1, kind
+
+
+def test_secret_scan_ignores_benign_text_and_only_exact_allowlist():
+    assert sc.scan_text("x.py", "token = os.environ['UAO_TOKEN']  # secret_ref: vault://x") == []
+    fake = "sk-" + "THISSHOULDBEREDACTED123"
+    hits = sc.scan_text("tests/fixtures/proc_tool.py", fake)
+    assert hits and hits[0]["match"] == fake
+    allow = {(a["path"], a["sha256"]) for a in json.loads((ROOT / "tools/secret_allowlist.json").read_text())["allow"]}
+    assert ("tests/fixtures/proc_tool.py", sc.fingerprint(fake)) in allow
+    assert ("tests/other.py", sc.fingerprint(fake)) not in allow  # same literal elsewhere is not suppressed
+    for a in json.loads((ROOT / "tools/secret_allowlist.json").read_text())["allow"]:
+        assert a["reason"].strip() and a["path"].startswith("tests/")
+
+
+def test_secret_findings_are_redacted_in_output(tmp_path, monkeypatch):
+    f = tmp_path / "leak.txt"
+    key = "ghp_" + "Q" * 36
+    f.write_text(f"token={key}\n")
+    monkeypatch.setattr(sc, "ROOT", tmp_path)
+    monkeypatch.setattr(sc, "ALLOWLIST", ROOT / "tools/secret_allowlist.json")
+    findings, _ = sc.secrets_report(["leak.txt"])
+    assert len(findings) == 1
+    # the same literal under an allowlisted path would still need the exact path+hash pair
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/fixtures").mkdir()
+    (tmp_path / "tests/fixtures/proc_tool.py").write_text("x = " + repr("sk-" + "THISSHOULDBEREDACTED123"))
+    findings2, suppressed2 = sc.secrets_report(["tests/fixtures/proc_tool.py"])
+    assert findings2 == [] and len(suppressed2) == 1
+    assert key not in sc.redact(findings[0]["match"])
+
+
+def test_license_policy_verdicts():
+    ev = sc.evaluate_license
+    assert ev("x", "MIT", POLICY)[0] == "allow"
+    assert ev("x", "Apache-2.0 OR BSD-2-Clause", POLICY)[0] == "allow"
+    assert ev("x", "GPL-3.0-only OR MIT", POLICY)[0] == "allow"  # disjunction: pick MIT
+    assert ev("x", "GPL-3.0-only", POLICY)[0] == "fail"
+    assert ev("x", "MIT AND GPL-3.0-only", POLICY)[0] == "fail"
+    assert ev("x", "UNKNOWN", POLICY)[0] == "fail"
+    assert ev("x", "LGPL-3.0-only", POLICY)[0] == "fail"  # review class needs an exception
+    assert ev("psycopg", "LGPL-3.0-only", POLICY)[0] == "review-ok"
+    assert ev("psycopg", "GPL-3.0-only", POLICY)[0] == "fail"  # relicensing upstream is caught
+
+
+def test_installed_environment_passes_license_policy():
+    r = run("licenses")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_sbom_is_cyclonedx_and_deterministic(monkeypatch):
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    a, b = sc.sbom(), sc.sbom()
+    assert a == b
+    assert a["bomFormat"] == "CycloneDX" and a["specVersion"] == "1.5"
+    assert a["metadata"]["component"]["name"] == "maestro-uao"
+    refs = {c["bom-ref"] for c in a["components"]}
+    names = {c["name"].lower() for c in a["components"]}
+    assert "pytest" in names
+    assert all(c["purl"].startswith("pkg:pypi/") for c in a["components"])
+    for d in a["dependencies"]:  # every edge points at a declared component
+        assert all(t in refs for t in d["dependsOn"])
+    assert a["serialNumber"].startswith("urn:uuid:")
+
+
+def test_supply_chain_job_is_hash_pinned_and_least_privilege():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job = ci.split("  supply-chain:", 1)[1]
+    assert "--require-hashes" in job and "pip-audit" in job and "--strict" in job
+    assert "contents: read" in job and "write" not in job.split("steps:", 1)[0]
+    req = (ROOT / "tools/requirements-supply-chain.txt").read_text(encoding="utf-8")
+    pins = [ln for ln in req.splitlines() if "==" in ln and not ln.startswith("#")]
+    blocks = [b for b in req.split("\n") if b and not b.startswith((" ", "#"))]
+    assert all("==" in b for b in blocks)
+    assert req.count("--hash=sha256:") >= len(pins)

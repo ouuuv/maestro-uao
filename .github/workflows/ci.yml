@@ -65,3 +65,32 @@ jobs:
         with:
           name: distributed-postgres-evidence
           path: ci-evidence
+  supply-chain:
+    # UAO-X09-005 / ADR-0021: secrets, license policy, CycloneDX SBOM and pip-audit (OSV/PyPI advisories).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e .[dev,postgres]
+      - run: mkdir -p supply-chain
+      - run: python tools/supply_chain.py secrets -o supply-chain/secrets.json
+      - run: python tools/supply_chain.py licenses -o supply-chain/licenses.json
+      - run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python tools/supply_chain.py sbom -o supply-chain/sbom.cdx.json
+      - name: pip-audit (hash-pinned, isolated venv)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install --require-hashes --no-deps -r tools/requirements-supply-chain.txt
+          pip freeze --exclude-editable > supply-chain/requirements-frozen.txt
+          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --no-deps --disable-pip --progress-spinner off \
+            -r supply-chain/requirements-frozen.txt -f json -o supply-chain/pip-audit.json
+          python -c "import json; d=json.load(open('supply-chain/pip-audit.json')); v=[(x['name'],x['version'],[y['id'] for y in x['vulns']]) for x in d['dependencies'] if x['vulns']]; print(len(d['dependencies']),'audited;',len(v),'vulnerable', v)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-chain-evidence
+          path: supply-chain

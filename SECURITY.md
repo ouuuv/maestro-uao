@@ -33,3 +33,7 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 
 - Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. Secret scanning and push protection are enabled on this repository.
 - Imported capabilities are untrusted until they pass the lifecycle gates (Discover → Quarantine → Inspect → Validate → Test in isolation → Approve → Activate).
+
+## Supply chain
+
+Every push and PR runs the `supply-chain` CI job (ADR-0021): a high-confidence secret scan of all tracked files, a license policy check (`tools/license_policy.json`), a deterministic CycloneDX 1.5 SBOM (uploaded as the `supply-chain-evidence` artifact), and `pip-audit` against OSV/PyPI advisories using hash-pinned tooling. GitHub Actions are pinned to verified commit SHAs, and Dependabot tracks pip and github-actions updates. Scope: Python dependencies only. Container images and native binaries are not scanned.

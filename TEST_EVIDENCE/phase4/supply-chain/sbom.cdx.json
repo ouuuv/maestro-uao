@@ -1,0 +1,224 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:pypi/iniconfig@2.3.1",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "iniconfig",
+      "purl": "pkg:pypi/iniconfig@2.3.1",
+      "type": "library",
+      "version": "2.3.1"
+    },
+    {
+      "bom-ref": "pkg:pypi/packaging@26.4",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR BSD-2-Clause"
+        }
+      ],
+      "name": "packaging",
+      "purl": "pkg:pypi/packaging@26.4",
+      "type": "library",
+      "version": "26.4"
+    },
+    {
+      "bom-ref": "pkg:pypi/pip@26.2.1",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "pip",
+      "purl": "pkg:pypi/pip@26.2.1",
+      "type": "library",
+      "version": "26.2.1"
+    },
+    {
+      "bom-ref": "pkg:pypi/pluggy@1.7.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "pluggy",
+      "purl": "pkg:pypi/pluggy@1.7.0",
+      "type": "library",
+      "version": "1.7.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/psycopg@3.3.10",
+      "licenses": [
+        {
+          "expression": "LGPL-3.0-only"
+        }
+      ],
+      "name": "psycopg",
+      "purl": "pkg:pypi/psycopg@3.3.10",
+      "type": "library",
+      "version": "3.3.10"
+    },
+    {
+      "bom-ref": "pkg:pypi/psycopg-binary@3.3.10",
+      "licenses": [
+        {
+          "expression": "LGPL-3.0-only"
+        }
+      ],
+      "name": "psycopg-binary",
+      "purl": "pkg:pypi/psycopg-binary@3.3.10",
+      "type": "library",
+      "version": "3.3.10"
+    },
+    {
+      "bom-ref": "pkg:pypi/pygments@2.21.0",
+      "licenses": [
+        {
+          "expression": "BSD-2-Clause"
+        }
+      ],
+      "name": "Pygments",
+      "purl": "pkg:pypi/pygments@2.21.0",
+      "type": "library",
+      "version": "2.21.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/pytest@9.2.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "pytest",
+      "purl": "pkg:pypi/pytest@9.2.0",
+      "type": "library",
+      "version": "9.2.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/pytest-asyncio@1.5.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "pytest-asyncio",
+      "purl": "pkg:pypi/pytest-asyncio@1.5.0",
+      "type": "library",
+      "version": "1.5.0"
+    },
+    {
+      "bom-ref": "pkg:pypi/pyyaml@6.0.4",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "name": "PyYAML",
+      "purl": "pkg:pypi/pyyaml@6.0.4",
+      "type": "library",
+      "version": "6.0.4"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "pkg:pypi/psycopg@3.3.10",
+        "pkg:pypi/pytest@9.2.0",
+        "pkg:pypi/pytest-asyncio@1.5.0",
+        "pkg:pypi/pyyaml@6.0.4"
+      ],
+      "ref": "pkg:pypi/maestro-uao@0.1.0"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/iniconfig@2.3.1"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/packaging@26.4"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/pip@26.2.1"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/pluggy@1.7.0"
+    },
+    {
+      "dependsOn": [
+        "pkg:pypi/psycopg-binary@3.3.10",
+        "pkg:pypi/pytest@9.2.0"
+      ],
+      "ref": "pkg:pypi/psycopg@3.3.10"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/psycopg-binary@3.3.10"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/pygments@2.21.0"
+    },
+    {
+      "dependsOn": [
+        "pkg:pypi/iniconfig@2.3.1",
+        "pkg:pypi/packaging@26.4",
+        "pkg:pypi/pluggy@1.7.0",
+        "pkg:pypi/pygments@2.21.0",
+        "pkg:pypi/pyyaml@6.0.4"
+      ],
+      "ref": "pkg:pypi/pytest@9.2.0"
+    },
+    {
+      "dependsOn": [
+        "pkg:pypi/pytest@9.2.0"
+      ],
+      "ref": "pkg:pypi/pytest-asyncio@1.5.0"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:pypi/pyyaml@6.0.4"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "pkg:pypi/maestro-uao@0.1.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "maestro-uao",
+      "purl": "pkg:pypi/maestro-uao@0.1.0",
+      "type": "application",
+      "version": "0.1.0"
+    },
+    "properties": [
+      {
+        "name": "uao:python",
+        "value": "3.14.8"
+      },
+      {
+        "name": "uao:platform",
+        "value": "linux"
+      }
+    ],
+    "timestamp": "2026-12-14T04:33:51Z",
+    "tools": {
+      "components": [
+        {
+          "name": "uao-supply-chain",
+          "type": "application",
+          "version": "1"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:92f53ec2-8dc7-5d0e-90ab-ef81fece230d",
+  "specVersion": "1.5",
+  "version": 1
+}
