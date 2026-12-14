@@ -82,9 +82,10 @@ UAO_TOKEN_FILE="$UAO_HOME/alice.token" uao workflows submit "$UAO_HOME/hello.jso
 uao cluster > /dev/null
 uao audit verify
 uao dlq list
+python -c "import os, urllib.request as u; b = u.urlopen(os.environ['UAO_CP'] + '/ui/').read(); assert b'app.js' in b; print('admin console served at', os.environ['UAO_CP'] + '/ui/')"
 ```
 
-`uao audit verify` يتحقق من سلسلة تجزئة سجل التدقيق ويعيد 1 إن كانت مكسورة.
+`uao audit verify` يتحقق من سلسلة تجزئة سجل التدقيق ويعيد 1 إن كانت مكسورة. السطر الأخير يتأكد أن لوحة الإدارة (`/ui/`، ADR-0025) مضمَّنة في الحزمة المثبَّتة ومخدومة من المستوى التحكمي نفسه؛ افتحها في المتصفح والصق رمز المشغّل (لا يُخزَّن إلا في `sessionStorage` للتبويب).
 
 ## 7. نسخ احتياطي والتحقق منه
 

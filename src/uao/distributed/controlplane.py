@@ -236,6 +236,10 @@ class ControlPlane:
         r("GET", "/v1/dlq", lambda q: svc.dlq(P(q), q.q("status", "OPEN")))
         r("POST", "/v1/dlq/{dl_id}/replay", lambda q: replay_dead_letter(self.db, P(q), int(q.params["dl_id"])))
 
+        # admin web console: static assets only; every action goes through the API above (ADR-0013, ADR-0025)
+        from ..ui import install as install_ui
+        install_ui(self.router)
+
     def _ready(self, q: Request) -> Any:
         ok = self.db.ping()
         return (200 if ok else 503), {"ready": ok, "member": self.member_id, "held_partitions": len(self.svc.leases.held)}
