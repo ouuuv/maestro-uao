@@ -1,0 +1,14 @@
+# UAO-X05-002 unified CLI e2e (local)
+base commit: 33887e139283b0c518a703b6069e16e5cec8c66a (main after PR #12) + uncommitted CLI changes of this PR
+host: Linux 6.1.155 x86_64, single host, 2 CPU; python 3.14.8; backend: SQLite (PostgreSQL parametrization skipped: no local PostgreSQL, runs in CI distributed-postgres)
+date: 2026-12-14T05:17:10Z
+command: python -m pytest -v tests/distributed/test_cli_admin.py
+
+plugins: asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 2 items
+
+tests/distributed/test_cli_admin.py::test_cli_runs_and_administers_the_cluster[sqlite] PASSED [ 50%]
+tests/distributed/test_cli_admin.py::test_cli_connection_and_usage_errors PASSED [100%]
+
+============================== 2 passed in 5.27s ===============================
