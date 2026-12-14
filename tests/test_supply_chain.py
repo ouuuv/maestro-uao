@@ -63,7 +63,10 @@ def test_secret_findings_are_redacted_in_output(tmp_path, monkeypatch):
     (tmp_path / "tests/fixtures/proc_tool.py").write_text("x = " + repr("sk-" + "THISSHOULDBEREDACTED123"))
     findings2, suppressed2 = sc.secrets_report(["tests/fixtures/proc_tool.py"])
     assert findings2 == [] and len(suppressed2) == 1
-    assert key not in sc.redact(findings[0]["match"])
+    red = sc.redact(findings[0]["match"])
+    # no substring of the secret beyond its fixed public prefix may appear (CodeQL py/clear-text-logging)
+    assert key not in red and key[:6] not in red and "Q" * 4 not in red
+    assert red.startswith("sha256:") and red.endswith(f"({len(key)} chars)")
 
 
 def test_license_policy_verdicts():

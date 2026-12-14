@@ -245,7 +245,8 @@ def fingerprint(literal: str) -> str:
 
 
 def redact(s: str) -> str:
-    return s[:6] + "…" + f"({len(s)} chars)"
+    """Never reproduce any character of a candidate secret: fingerprint prefix + length only."""
+    return f"sha256:{fingerprint(s)[:16]} ({len(s)} chars)"
 
 
 def main() -> int:
@@ -272,7 +273,8 @@ def main() -> int:
         return 1 if bad else 0
     findings, suppressed = secrets_report()
     for h in findings:
-        print(f"SECRET {h['kind']} {h['path']}:{h['line']} {redact(h['match'])}")
+        # location and kind only; the redacted fingerprint goes to the JSON report (-o) for allowlisting
+        print(f"SECRET {h['kind']} {h['path']}:{h['line']}")
     if args.output:
         Path(args.output).write_text(json.dumps(
             {"findings": [dict(h, match=redact(h["match"])) for h in findings],
