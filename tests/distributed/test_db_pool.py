@@ -19,7 +19,7 @@ def _in_thread(fn):
     def run():
         try:
             out["v"] = fn()
-        except BaseException as exc:  # surfaced to the test thread
+        except Exception as exc:  # surfaced to the test thread
             out["e"] = exc
 
     t = threading.Thread(target=run)
@@ -100,10 +100,13 @@ def test_failed_transaction_rolls_back_before_the_connection_is_reused(dsn):
     db = Database(dsn)
     migrate(db, partitions=2)
     db.close()  # migrate() pins a connection to this thread; start from an empty pool
-    with pytest.raises(ValueError):
+
+    def doomed():
         with db.tx() as c:
             c.execute("UPDATE cp_partitions SET owner=? WHERE part=0", ("doomed",))
             raise ValueError("boom")
+
+    pytest.raises(ValueError, doomed)
     assert len(db._idle) == 1 and db._healthy(db._idle[0])
     assert db.query_one("SELECT owner FROM cp_partitions WHERE part=0")["owner"] != "doomed"
 
