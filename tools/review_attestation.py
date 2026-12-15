@@ -10,10 +10,14 @@ What is checked here:
 
 * the record has the documented shape and an APPROVED decision;
 * the reviewed commit exists and matches an expected PR head when supplied;
+* the record is bound to a repository, pull request, base SHA and head SHA, and
+  the official CLI requires the caller to supply the expected values;
 * the implementer name/email match the Git commit author, not a self-declared
   string;
-* the review report exists, is repo-relative, and its SHA-256 matches;
-* the review timestamp carries a timezone and is not before the commit;
+* the review report exists, is repo-relative, resolves inside the repository
+  root even through symlinks, and its SHA-256 matches;
+* the review timestamp carries a timezone and is neither before the commit nor
+  materially in the future;
 * reviewer and implementation principals/sessions/workspaces differ and the
   separation flags are true;
 * an SSH signature over the canonical record verifies against a caller-supplied
@@ -39,12 +43,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 NAMESPACE = "uao-review"
 
 TOP_KEYS = {
     "version", "work_id", "reviewer", "review_run", "implementation",
-    "reviewed_commit", "report", "decision", "reviewed_at", "separation",
-    "signature",
+    "reviewed_commit", "binding", "report", "decision", "reviewed_at",
+    "separation", "signature",
 }
 REVIEWER_KEYS = {"principal", "kind", "provider", "tool", "version"}
 RUN_KEYS = {"session_id", "workspace_id", "environment_id"}
@@ -52,6 +57,7 @@ IMPLEMENTATION_KEYS = {
     "principal", "git_author_name", "git_author_email",
     "session_id", "workspace_id", "environment_id",
 }
+BINDING_KEYS = {"repository", "pull_request", "base_sha", "head_sha"}
 REPORT_KEYS = {"path", "sha256"}
 SEPARATION_KEYS = {
     "distinct_principal", "distinct_session", "distinct_workspace",
@@ -137,6 +143,10 @@ def verify_record(
     root: Path = ROOT,
     allowed_signers: Path | None = None,
     expected_commit: str | None = None,
+    repository: str | None = None,
+    pull_request: int | None = None,
+    base_sha: str | None = None,
+    work_id: str | None = None,
 ) -> list[str]:
     """Return every reason the attestation is not acceptable (empty means accepted)."""
     problems: list[str] = []
@@ -155,6 +165,7 @@ def verify_record(
     reviewer = _require_mapping(record, "reviewer", REVIEWER_KEYS, problems)
     review_run = _require_mapping(record, "review_run", RUN_KEYS, problems)
     implementation = _require_mapping(record, "implementation", IMPLEMENTATION_KEYS, problems)
+    binding = _require_mapping(record, "binding", BINDING_KEYS, problems)
     report = _require_mapping(record, "report", REPORT_KEYS, problems)
     separation = _require_mapping(record, "separation", SEPARATION_KEYS, problems)
     signature = _require_mapping(record, "signature", SIGNATURE_KEYS, problems)
@@ -170,6 +181,26 @@ def verify_record(
     for field in sorted(IMPLEMENTATION_KEYS):
         if not isinstance(implementation.get(field), str) or not implementation.get(field, "").strip():
             problems.append(f"implementation.{field} must be a non-empty string")
+
+    bound_repository = binding.get("repository")
+    if not isinstance(bound_repository, str) or not REPOSITORY.match(bound_repository or ""):
+        problems.append("binding.repository must be owner/repository")
+    bound_pull_request = binding.get("pull_request")
+    if isinstance(bound_pull_request, bool) or not isinstance(bound_pull_request, int) or bound_pull_request < 1:
+        problems.append("binding.pull_request must be a positive integer")
+    for field in ("base_sha", "head_sha"):
+        value = binding.get(field)
+        if not isinstance(value, str) or not SHA40.match(value or ""):
+            problems.append(f"binding.{field} must be a full 40-hex commit id")
+
+    if work_id is not None and record.get("work_id") != work_id:
+        problems.append("work_id does not match the expected work item")
+    if repository is not None and bound_repository != repository:
+        problems.append("binding.repository does not match the expected repository")
+    if pull_request is not None and bound_pull_request != pull_request:
+        problems.append("binding.pull_request does not match the expected pull request")
+    if base_sha is not None and binding.get("base_sha") != base_sha:
+        problems.append("binding.base_sha does not match the expected base commit")
 
     for flag in sorted(SEPARATION_KEYS):
         if separation.get(flag) is not True:
@@ -205,6 +236,8 @@ def verify_record(
                 problems.append("implementation.git_author_name does not match the Git commit author")
             if implementation.get("git_author_email") != email:
                 problems.append("implementation.git_author_email does not match the Git commit author")
+    if binding.get("head_sha") != commit:
+        problems.append("binding.head_sha does not match the reviewed commit")
     if expected_commit is not None and commit != expected_commit:
         problems.append("reviewed_commit does not match the expected PR head")
 
@@ -215,12 +248,23 @@ def verify_record(
     target = Path(report_path)
     if not report_path or target.is_absolute() or ".." in target.parts:
         problems.append("report.path must be repo-relative")
-    elif not (root / target).is_file():
-        problems.append("report.path does not exist")
-    elif SHA256.match(report_sha):
-        actual = hashlib.sha256((root / target).read_bytes()).hexdigest()
-        if actual != report_sha:
-            problems.append("report.sha256 does not match the review report")
+    else:
+        try:
+            resolved = (root / target).resolve(strict=True)
+        except (OSError, RuntimeError):
+            problems.append("report.path does not exist")
+        else:
+            try:
+                resolved.relative_to(root.resolve())
+            except ValueError:
+                problems.append("report.path escapes the repository root")
+            else:
+                if not resolved.is_file():
+                    problems.append("report.path is not a file")
+                elif SHA256.match(report_sha):
+                    actual = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    if actual != report_sha:
+                        problems.append("report.sha256 does not match the review report")
 
     at = str(record.get("reviewed_at") or "")
     try:
@@ -229,6 +273,8 @@ def verify_record(
             problems.append("reviewed_at must include a timezone")
         elif commit_time is not None and int(reviewed_at.timestamp()) < commit_time:
             problems.append("reviewed_at is before the reviewed commit")
+        elif reviewed_at > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5):
+            problems.append("reviewed_at is in the future")
     except ValueError:
         problems.append("reviewed_at must be ISO-8601 with timezone")
 
@@ -247,7 +293,11 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check", help="verify an attestation JSON file")
     check.add_argument("record", type=Path)
     check.add_argument("--allowed-signers", type=Path, required=True)
-    check.add_argument("--expected-commit", default=None)
+    check.add_argument("--repository", required=True, help="expected owner/repository")
+    check.add_argument("--pull-request", type=int, required=True, help="expected pull request number")
+    check.add_argument("--base-sha", required=True, help="expected pull request base commit")
+    check.add_argument("--expected-commit", required=True, help="expected pull request head commit")
+    check.add_argument("--work-id", required=True, help="expected Work ID")
     check.add_argument("--root", type=Path, default=ROOT)
 
     payload = sub.add_parser("payload", help="print canonical bytes for signing")
@@ -272,6 +322,10 @@ def main(argv: list[str] | None = None) -> int:
         root=args.root,
         allowed_signers=args.allowed_signers,
         expected_commit=args.expected_commit,
+        repository=args.repository,
+        pull_request=args.pull_request,
+        base_sha=args.base_sha,
+        work_id=args.work_id,
     )
     if problems:
         for problem in problems:

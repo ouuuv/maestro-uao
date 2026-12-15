@@ -8,11 +8,12 @@
 ملف JSON موقّع يربط قرار مراجعة بعنصر عمل واحد وبـcommit محدد. الأداة `tools/review_attestation.py` تتحقق من:
 
 - هوية مراجع معلنة (`reviewer.principal`) وتوقيع SSH على التمثيل القانوني للسجل، مع trust root يقدمه المستدعي في `--allowed-signers`.
+- ربط السجل بمستودع ورقم PR وbase SHA وhead SHA؛ يجب أن يطابق `binding.head_sha` الـ`reviewed_commit`، ويرفض مسار التحقق الرسمي أي قيمة متوقعة مختلفة.
 - جلسة مراجعة ومساحة عمل وبيئة منفصلة عن جلسة/مساحة/بيئة التنفيذ المعلنة.
 - هوية المنفذ الفعلية من Git: اسم وبريد مؤلف الـcommit يجب أن يطابقا `implementation.git_author_name` و`implementation.git_author_email`.
-- وجود الـcommit، ومطابقته لرأس PR المتوقع عند تمرير `--expected-commit`.
-- مسار تقرير نسبي داخل المستودع وبصمة SHA-256 مطابقة لمحتواه.
-- قرار `APPROVED`، ووقت ISO-8601 بمنطقة زمنية لا يسبق الـcommit.
+- وجود الـcommit، ومطابقته لرأس PR المتوقع؛ `--expected-commit` إلزامي في مسار التحقق الرسمي.
+- مسار تقرير نسبي داخل المستودع، يُحل عبر `resolve(strict=True)` ويبقى داخل جذر المستودع حتى لو كان symlink، مع بصمة SHA-256 مطابقة لمحتواه.
+- قرار `APPROVED`، ووقت ISO-8601 بمنطقة زمنية لا يسبق الـcommit ولا يقع في المستقبل بهامش 5 دقائق.
 - أعلام الفصل: حساب منفصل، جلسة منفصلة، مساحة عمل مستقلة، ومنع المراجع من تعديل التنفيذ أثناء المراجعة.
 
 الأمر:
@@ -20,7 +21,11 @@
 ```bash
 python3 tools/review_attestation.py check TEST_EVIDENCE/reviews/<record>.json \
   --allowed-signers /path/to/allowed_signers \
-  --expected-commit <pr-head-sha>
+  --repository uooouy/maestro-uao \
+  --pull-request <pr-number> \
+  --base-sha <pr-base-sha> \
+  --expected-commit <pr-head-sha> \
+  --work-id <WORK-ID>
 ```
 
 `payload` يطبع البايتات القانونية التي تُوقّع بـ`ssh-keygen -Y sign -n uao-review`.
@@ -28,6 +33,7 @@ python3 tools/review_attestation.py check TEST_EVIDENCE/reviews/<record>.json \
 ## ما لا يثبته
 
 - لا يثبت أن المراجعة جوهرية أو أن التقرير يغطي معيار القبول. البصمة تثبت المحتوى الذي وُقّع فقط.
+- لا يستعلم GitHub للتأكد من أن base/head ما زالا رأس PR الفعلي؛ يجب على المستدعي جلب الرأس الحالي وتمريره، وإعادة المراجعة إذا تغير.
 - لا يثبت أن حساب المراجع لم يُشارك أو أن الجهة المصدرة للtrust root مستقلة فعلاً؛ ذلك يعتمد على اختيار المفتاح والجهة.
 - لا يحل محل مراجعة بشرية أو موافقة تشغيلية حيث تلزم.
 - لا يغلق العناصر الخمسة التاريخية ولا يغير `status_log`؛ بقيت في `IN_REVIEW` لأن هوية المراجع غير مثبتة.
@@ -35,4 +41,4 @@ python3 tools/review_attestation.py check TEST_EVIDENCE/reviews/<record>.json \
 
 ## الاختبارات
 
-`tests/test_review_attestation.py` يشغّل توقيعاً حقيقياً بمفتاح مؤقت ويغطي القبول، والرفض عند: مراجع هو المنفذ، نفس الجلسة/المساحة/البيئة، تغير بصمة التقرير، عدم مطابقة رأس PR، مراجعة قبل الـcommit، توقيع غير صحيح، هوية غير موثوقة، علم فصل غير محقق، وحقل ناقص. الاختبار يحتاج `ssh-keygen` ويفشل بوضوح عند غيابه بدل تخطيه.
+`tests/test_review_attestation.py` يشغّل توقيعاً حقيقياً بمفتاح مؤقت ويغطي 15 حالة قبول ورفض: مراجع هو المنفذ، نفس الجلسة/المساحة/البيئة، تغير بصمة التقرير، عدم مطابقة رأس PR، مراجعة قبل الـcommit، مراجعة في المستقبل، توقيع غير صحيح، هوية غير موثوقة، علم فصل غير محقق، حقل ناقص، اختلاف repository/PR/base/work ID، اختلاف `binding.head_sha` عن الـcommit، وsymlink يخرج من جذر المستودع. الاختبار يحتاج `ssh-keygen` ويفشل بوضوح عند غيابه بدل تخطيه.

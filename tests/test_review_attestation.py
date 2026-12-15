@@ -24,8 +24,12 @@ AUTHOR = subprocess.run(["git", "-C", str(ROOT), "show", "-s", "--format=%an%x00
 AUTHOR_NAME, AUTHOR_EMAIL, COMMIT_TS = AUTHOR[0], AUTHOR[1], int(AUTHOR[2])
 REPORT = "TEST_EVIDENCE/reviews/ATTESTATION_CONTRACT.md"
 REPORT_SHA = hashlib.sha256((ROOT / REPORT).read_bytes()).hexdigest()
-REVIEW_AT = dt.datetime.fromtimestamp(COMMIT_TS + 60, dt.timezone.utc).isoformat()
+COMMIT_AT = dt.datetime.fromtimestamp(COMMIT_TS, dt.timezone.utc)
+REVIEW_AT = min(COMMIT_AT + dt.timedelta(seconds=60), dt.datetime.now(dt.timezone.utc)).isoformat()
 PRINCIPAL = "reviewer@sealed.example"
+REPOSITORY = "uooouy/maestro-uao"
+PULL_REQUEST = 42
+BASE_SHA = "b" * 40
 
 
 def base_record() -> dict:
@@ -53,6 +57,12 @@ def base_record() -> dict:
             "environment_id": "impl-env-1",
         },
         "reviewed_commit": HEAD,
+        "binding": {
+            "repository": REPOSITORY,
+            "pull_request": PULL_REQUEST,
+            "base_sha": BASE_SHA,
+            "head_sha": HEAD,
+        },
         "report": {"path": REPORT, "sha256": REPORT_SHA},
         "decision": "APPROVED",
         "reviewed_at": REVIEW_AT,
@@ -95,7 +105,11 @@ def problems(record: dict, allowed: Path, **kwargs) -> list[str]:
 
 def test_valid_attestation_is_accepted(signer):
     key, allowed = signer
-    assert problems(signed(base_record(), key), allowed, expected_commit=HEAD) == []
+    assert problems(
+        signed(base_record(), key), allowed,
+        expected_commit=HEAD, repository=REPOSITORY, pull_request=PULL_REQUEST,
+        base_sha=BASE_SHA, work_id="UAO-X00-007",
+    ) == []
 
 
 def test_rejects_reviewer_equal_to_git_author(signer):
@@ -178,3 +192,48 @@ def test_payload_excludes_signature(signer):
     assert b"BEGIN SSH SIGNATURE" not in payload
     assert b'"signature"' not in payload
     assert json.loads(payload)["reviewed_commit"] == HEAD
+
+
+def test_rejects_binding_mismatch(signer):
+    key, allowed = signer
+    rec = signed(base_record(), key)
+    assert any("binding.repository does not match" in p
+               for p in problems(rec, allowed, repository="other/repo"))
+    assert any("binding.pull_request does not match" in p
+               for p in problems(rec, allowed, pull_request=PULL_REQUEST + 1))
+    assert any("binding.base_sha does not match" in p
+               for p in problems(rec, allowed, base_sha="c" * 40))
+    assert any("work_id does not match" in p
+               for p in problems(rec, allowed, work_id="UAO-X00-008"))
+
+
+def test_rejects_binding_head_that_differs_from_reviewed_commit(signer):
+    key, allowed = signer
+    rec = base_record()
+    rec["binding"]["head_sha"] = "c" * 40
+    assert any("binding.head_sha does not match the reviewed commit" in p
+               for p in problems(signed(rec, key), allowed))
+
+
+def test_rejects_report_symlink_outside_repository(signer, tmp_path):
+    key, allowed = signer
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside the repository\n", encoding="utf-8")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "link.md").symlink_to(outside)
+    rec = base_record()
+    rec["report"] = {
+        "path": "link.md",
+        "sha256": hashlib.sha256(outside.read_bytes()).hexdigest(),
+    }
+    assert any("report.path escapes the repository root" in p
+               for p in problems(signed(rec, key), allowed, root=root))
+
+
+def test_rejects_review_timestamp_in_the_future(signer):
+    key, allowed = signer
+    rec = base_record()
+    rec["reviewed_at"] = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat()
+    assert any("reviewed_at is in the future" in p
+               for p in problems(signed(rec, key), allowed))
