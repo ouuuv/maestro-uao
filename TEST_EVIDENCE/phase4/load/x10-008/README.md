@@ -72,6 +72,25 @@ RUNNING task before killing it, and records `waited_for_running` in the
 recovery output. If nothing is running within the bound it kills anyway and
 records `waited_for_running: false`, so the evidence never overstates.
 
+### CI result on db1ff5e — the wait blocked arrivals (eighth review)
+
+load-benchmark run 50503773307 on `db1ff5e` (kill step 10 wf/s, `--work-s
+0.05`) recorded `waited_for_running: false` on both backends and
+`orphaned_tasks: 0` on PostgreSQL (8 on SQLite), with step throughput
+7.54/8.24 wf/s against ~10 on main. Cause: `drive()` invoked `on_half`
+synchronously inside the submission loop, so the 10 s wait stopped arrivals;
+running 50 ms tasks drained and no RUNNING task ever appeared. The local test
+passed only because it uses `--work-s 1.0`.
+
+Fix: the kill wait now runs in its own thread (`start_kill`), so arrivals
+continue while it polls; `drive()` joins the thread after submissions. The
+bench also exits nonzero when a kill step ends with
+`waited_for_running: false` or `orphaned_tasks: 0`, so load-benchmark fails
+loudly instead of reporting green. Local check at CI parameters (SQLite,
+10 wf/s, 8 s, `--work-s 0.05`, task-timeout 5): `waited_for_running: true`,
+`orphaned_tasks: 2`, `recovered_tasks: 2`, exit 0. The CI result on the fixed
+head is recorded below once it runs.
+
 ## After the fix
 
 Repetition counts are recorded in the cycle report

@@ -18,9 +18,9 @@ Orchestration time is separated from capability time: the workload is a 2-task c
 Optionally ``--kill-worker-step N`` SIGKILLs one worker half-way through step N and reports the
 recovery time: kill -> completion of the last task that the killed worker had leased. Recovery is
 bounded by min(lease expiry = task timeout_s + lease grace,
-max(node-liveness TTL, 10s renewal-silence floor)) + scheduler tick:
+max(node-liveness TTL, 15s renewal-silence floor)) + scheduler tick:
 a silent node's leases are recovered early once heartbeat is stale beyond
-node_ttl AND lease renewal is stale beyond max(node_ttl, 2x5s) (dual silence
+node_ttl AND lease renewal is stale beyond max(node_ttl, 3x5s) (dual silence
 with an independent renewal floor; UAO-X10-005, ADR-0030; see
 TEST_EVIDENCE/phase4/load/x10-005/README.md).
 
@@ -248,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
             def kill_one() -> None:
                 # Kill only while w-0 actually holds a lease, so orphaned_tasks >= 1 is
                 # deterministic rather than a race against task completion (UAO-X10-008).
+                # Runs in its own thread: drive() calls on_half synchronously, and
+                # blocking there stops arrivals, so running tasks drain and no
+                # RUNNING task ever appears (waited_for_running=false in CI).
                 # Bounded: if no task is running within 10 s, kill anyway and say so.
                 deadline = time.time() + 10.0
                 killed["waited_for_running"] = False
@@ -261,10 +264,19 @@ def main(argv: list[str] | None = None) -> int:
                 killed["at"] = time.time()
                 pc.kill("w-0")
 
+            kill_thread: threading.Thread | None = None
+
+            def start_kill() -> None:
+                nonlocal kill_thread
+                kill_thread = threading.Thread(target=kill_one, daemon=True)
+                kill_thread.start()
+
             before = {n: proc_stats(p.pid) for n, p in pc.procs.items()}
             t_wall = time.time()
-            drive(client, step, a.work_s, f"s{idx}", on_half=kill_one if a.kill_worker_step == idx else None,
+            drive(client, step, a.work_s, f"s{idx}", on_half=start_kill if a.kill_worker_step == idx else None,
               task_timeout=a.task_timeout)
+            if kill_thread is not None:
+                kill_thread.join(timeout=15.0)
             res = analyse(db, step, a.work_s, a.drain_timeout)
             wall = time.time() - t_wall
             after = {n: proc_stats(p.pid) for n, p in pc.procs.items()}
@@ -291,6 +303,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.output:
         Path(a.output).write_text(text, encoding="utf-8")
     failed = sum(s["not_terminal_after_drain"] + s["submit_errors"] for s in out["steps"])
+    # A kill step that never caught the worker holding a lease proves nothing
+    # about recovery; fail loudly instead of reporting green (UAO-X10-008).
+    for s in out["steps"]:
+        rec = s.get("recovery")
+        if rec is not None and not (rec.get("waited_for_running") and rec.get("orphaned_tasks", 0) >= 1):
+            print(json.dumps({"kill_step_failed": rec}), flush=True)
+            failed += 1
     return 1 if failed else 0
 
 
