@@ -499,3 +499,72 @@ def test_swallowed_artifact_failures_are_logged_without_leaking(caplog, tmp_path
     assert store.root.endswith("s2")
     assert "fsync" in caplog.text and "OSError" in caplog.text
     assert _REVEALED not in caplog.text
+
+
+def test_real_secret_from_provider_cannot_be_uploaded_as_artifact(acl, tmp_path):
+    """Integration (#20 x #21 semantic union): a real SecretProvider policy on a private
+    tmp dir resolves via ctx.secret() -- the producer of ctx.revealed -- and the artifact
+    guard (its consumer) then refuses raw/base64 uploads and a direct-callback bypass,
+    while a clean artifact in the same task succeeds. The value is generated per run and
+    never committed; it must reach neither the store, the control plane, nor task output.
+    """
+    import base64
+    import json
+    import secrets as _secrets
+
+    from uao.distributed.handlers import HandlerError
+
+    value = "pw-" + _secrets.token_hex(16)
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    os.chmod(sdir, 0o700)
+    secret_file = sdir / "db.txt"
+    secret_file.write_text(value + "\n")
+    os.chmod(secret_file, 0o600)
+    policy = sdir / "policy.json"
+    policy.write_text(json.dumps({"version": 1, "secrets": {
+        "db": {"file": "db.txt", "tenants": ["acme"], "capabilities": ["secret_artifact"]}}}))
+    os.chmod(policy, 0o600)
+
+    def handler(ctx):
+        v = ctx.secret("db_ref")  # real resolution; populates ctx.revealed
+        assert v in ctx.revealed
+        rejected = []
+        for data in (v.encode(), base64.b64encode(v.encode())):
+            try:
+                ctx.put_artifact("leak.bin", data)
+            except HandlerError as e:
+                rejected.append((e.category, e.retryable, v in str(e)))
+        try:  # bypassing TaskContext.put_artifact must not bypass Worker._put_artifact
+            ctx.artifact_cb(ctx, "leak2.bin", v.encode(), "application/octet-stream")
+        except HandlerError as e:
+            rejected.append((e.category, e.retryable, v in str(e)))
+        meta = ctx.put_artifact("clean.txt", b"clean report\n", "text/plain")
+        return {"rejected": rejected, "artifact_id": meta["artifact_id"], "echo": v}
+
+    sub = acl.token("acme", ["submitter"])
+    w = acl.worker("acme", ["secret_artifact"], handlers={"secret_artifact": handler},
+                   secrets_policy=str(policy))
+    r = sub.post("/v1/workflows", wf({"name": "w", "capability": "secret_artifact", "timeout_s": 30,
+                                      "input": {"db_ref": "secretref:db"}}))
+    done = acl.wait_workflow(sub, r["workflow_id"])
+    assert done["status"] == "SUCCEEDED", done
+    out = done["tasks"][0]["output"]
+    assert out["rejected"] == [["permanent", False, False]] * 3
+    assert out["echo"] == "[REDACTED]"  # #20 scrubbing still applies to the same value
+    assert value not in str(done)
+    assert w.secrets.stats == {"granted": 1, "denied": 0, "unavailable": 0}
+    assert w.stats["artifacts_uploaded"] == 1  # only the clean upload was ever sent
+    arts = sub.get("/v1/artifacts")["artifacts"]
+    assert [a["name"] for a in arts] == ["clean.txt"]
+    assert arts[0]["artifact_id"] == out["artifact_id"]
+    assert sub.request("GET", f"/v1/artifacts/{arts[0]['artifact_id']}/content") == b"clean report\n"
+    needles = [value.encode(), base64.b64encode(value.encode()), value.encode().hex().encode()]
+    for blob in _blobs(tmp_path / "artifacts"):
+        content = open(blob, "rb").read()
+        assert all(n not in content for n in needles)
+    db = Database(acl.dsn)
+    for table in ("artifacts", "audit"):
+        rows = db.query(f"SELECT * FROM {table}")
+        assert all(value not in str(row) for row in rows), table
+    assert len(db.query("SELECT id FROM artifacts")) == 1

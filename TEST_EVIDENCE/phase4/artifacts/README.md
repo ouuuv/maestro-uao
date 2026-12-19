@@ -1,7 +1,7 @@
 # UAO-X04-001: API الـartifacts — أدلة الاختبار
 
 - **ADR:** [ADR-0029](../../../ARCHITECTURE_DECISIONS/ADR-0029-artifact-store.md) — **المتطلبات:** B-6D-ARTIFACTS (جديد، PARTIAL)، B-6D-DATA (يبقى PARTIAL)
-- **الأساس:** `main` عند `8d191e80b35002badacbca3d8756e1d5f7302672` + تغييرات هذا الـPR.
+- **الأساس:** أصلاً `main` عند `8d191e80b35002badacbca3d8756e1d5f7302672` + تغييرات هذا الـPR؛ أُعيد البناء محلياً (2026-12-19) بدمج `176db4e` (#20 UAO-X09-006 + `main` عند `3f6e848` بعد #29) في هذا الفرع. **لم يُدفع بعد: الدفع ينتظر دمج #20 وإعادة مراجعته**، فلا CI على هذا الرأس المحلي.
 - **البيئة:** مضيف واحد (sandbox)، 2 vCPU، 7.8GB RAM، Linux 6.1، Python 3.14.8، PostgreSQL 16.2 محلي على 127.0.0.1:55432 (يُوقف بعد التشغيل)، مستخدم غير مميز `uao_ws2`. **مضيف واحد؛ المستوى التحكمي والعمال خيوط في نفس العملية (LocalCluster).**
 - **إعادة الإنتاج:**
   - `python -m pytest -v -p no:cacheprovider tests/distributed/test_artifacts.py` (SQLite)
@@ -15,7 +15,18 @@
 | `pytest-artifacts-py314-sqlite.txt` | 10 passed، 0 skipped |
 | `pytest-artifacts-py314-sqlite-postgresql.txt` | 19 passed (9 × قاعدتين + اختبار وحدة المخزن) |
 
-الحزم الكاملة محلياً مع التغيير: SQLite 234 passed / 8 skipped؛ PostgreSQL (`tests/distributed` + `tests/security`) 170 passed.
+الحزم الكاملة محلياً مع التغيير (قبل إعادة البناء على #20): SQLite 234 passed / 8 skipped؛ PostgreSQL (`tests/distributed` + `tests/security`) 170 passed.
+
+## إعادة البناء على #20 (محلي، 2026-12-19)
+
+تصحيح لادعاء سابق بأن تعارض #20/#21 «نصي لا دلالي»: كان غير دقيق. على #21 وحده لم يكن شيء يملأ `ctx.revealed` فكان حارس الرفع خاملاً؛ صار `ctx.secret()` من #20 (عبر `secret_provider=` في `worker.py._execute`) منتج القيم وفحص الـartifact مستهلكها على المجموعة نفسها، وحلّ `_execute` بإبقاء طرف واحد كان سيكسر الأسرار أو الـartifacts صامتاً.
+
+| المسار | الاختبار |
+|---|---|
+| تكاملي بسر حقيقي: سياسة `SecretProvider` على قرص مؤقت خاص (0700/0600)، `ctx.secret()` يحلّ قيمة مولّدة وقت التشغيل، رفض `put_artifact` خاماً وbase64 ورفض تجاوز مباشر عبر `artifact_cb`، وartifact نظيف ينجح في المهمة نفسها؛ القيمة غائبة عن المخزن وجداول المستوى التحكمي والمخرجات (`[REDACTED]`) | `test_real_secret_from_provider_cannot_be_uploaded_as_artifact` |
+| حارس القيم المكشوفة خاماً/مرمّزة وإعادة فحص العامل قبل أي طلب | `test_put_artifact_rejects_revealed_value_raw_and_encoded`، `test_worker_put_artifact_rechecks_revealed_before_any_request`، `test_revealed_value_never_reaches_artifact_store_or_control_plane` |
+
+تشغيل محلي بعد الدمج (Python 3.12.3، SQLite): `tests/distributed/test_artifacts.py` + `tests/security/test_node_secrets.py` = 49 passed؛ المجموعة الكاملة = 288 passed / 17 skipped. الحوكمة نظيفة: `tools/roadmap.py check` و`tools/traceability.py check` و`tools/status_log.py check` (0 تحديثات قابلة للاشتقاق معلقة). أرقام الجدول أعلاه تاريخية (Python 3.14، قبل حارس الأسرار وإعادة البناء) ولم تُستبدل ملفاتها.
 
 | المسار | الاختبار |
 |---|---|

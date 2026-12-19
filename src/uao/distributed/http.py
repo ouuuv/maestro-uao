@@ -24,6 +24,14 @@ RAW_TYPE = "application/octet-stream"
 RAW_UPLOAD_RE = re.compile(r"/v1/(?:artifacts|tasks/[^/]+/artifacts)")
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-JSON constant {name}")
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-JSON constant {name}")
+
+
 class HTTPError(Exception):
     def __init__(self, status: int, code: str, message: str = ""):
         super().__init__(f"{status} {code}: {message}")
@@ -90,7 +98,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 body, ctype, status = payload.body, payload.content_type, payload.status
                 extra = {**(extra or {}), **payload.headers}
             else:
-                body = json.dumps(payload, default=str).encode()
+                body = json.dumps(payload).encode()  # strict: never stringify non-JSON values to clients
                 ctype = "application/json"
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -115,7 +123,9 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 body = None
                 if raw and not is_raw and not is_raw_upload:
                     try:
-                        body = json.loads(raw)
+                        # parse_constant rejects NaN/Infinity/-Infinity: not JSON, and storing
+                        # them would break strict-JSON persistence (db.dumps allow_nan=False).
+                        body = json.loads(raw, parse_constant=_reject_constant)
                     except ValueError:
                         raise HTTPError(400, "invalid_json")
                 m = router.match(method, u.path)
