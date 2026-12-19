@@ -1,14 +1,26 @@
-"""Contract testing for capabilities (gate INSPECTED -> TESTED)."""
+"""Contract testing for capabilities (gate INSPECTED -> TESTED).
+
+UAO-P04-012 conformance probes: before any invoke case runs, the connector
+must pass ``validate_config`` / ``health`` / ``discover`` probes. A connector
+with an invalid config, a down health status, or a discover identity that
+does not match its manifest fails closed with a diagnostic instead of
+passing on invoke cases alone. Discover payloads without identity fields
+(A2A agent cards, MCP tool lists) are shape-checked only -- no single
+schema is forced on foreign protocols. Probes can be disabled explicitly
+(``probes=False``) for offline runs; the default is fail-closed.
+"""
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
-from .adapters.base import PROTOCOLS, Result
+from .adapters.base import PROTOCOLS, Result, redact
 from .core.registry import CapabilityRegistry
 from .core.schema import validate
 from .core.types import ErrorCategory, InvocationContext, UAOError, new_id
+
+_HEALTH_OK = frozenset({"ok", "unknown"})  # "unknown": no healthcheck declared (HTTP)
 
 
 @dataclass
@@ -34,19 +46,106 @@ class ContractReport:
         return f"contract-test {self.key}: {self.passed} passed, {len(self.failed)} failed"
 
 
-async def contract_test(registry: CapabilityRegistry, key: str, cases: list[ContractCase],
-                        timeout: float = 30) -> ContractReport:
-    """Run cases directly against the connector (bypasses ACTIVE gate, used pre-activation)."""
-    m = registry.manifest(key)
-    cls = PROTOCOLS[m.protocol]
-    conn = cls(m, factory=registry.factory(key))
-    rep = ContractReport(key)
+def _diag(text: Any) -> str:
+    return redact(str(text))[:120]
+
+
+async def _probe(rep: ContractReport, name: str, coro: Any, timeout: float,
+                 check: Any) -> None:
+    """Run one conformance probe; append a diagnostic on any failure."""
     try:
+        out = await asyncio.wait_for(coro, timeout)
+    except (asyncio.TimeoutError, TimeoutError):
+        rep.failed.append(f"probe {name}: timeout after {timeout}s")
+        return
+    except UAOError as e:
+        rep.failed.append(f"probe {name}: error {e.category.value}: {_diag(e.safe_message)}")
+        return
+    except Exception as e:  # unclassified connector failure: fail, never crash the gate
+        rep.failed.append(f"probe {name}: unclassified exception {type(e).__name__}")
+        return
+    problem = check(out)
+    if problem:
+        rep.failed.append(f"probe {name}: {problem}")
+
+
+def _check_validate_config(out: Any) -> str | None:
+    if not isinstance(out, list) or not all(isinstance(x, str) for x in out):
+        return f"validate_config must return list[str], got {type(out).__name__}"
+    if out:
+        return f"invalid config: {_diag(out[0])}" + (f" (+{len(out) - 1} more)" if len(out) > 1 else "")
+    return None
+
+
+def _check_health(out: Any) -> str | None:
+    if not isinstance(out, dict) or not isinstance(out.get("status"), str):
+        return "health must return a dict with a string 'status'"
+    if out["status"] not in _HEALTH_OK:
+        return f"health status {_diag(out['status'])!r} is not ok/unknown"
+    return None
+
+
+def _check_discover(m: Any) -> Any:
+    def check(out: Any) -> str | None:
+        if not isinstance(out, dict) or not out:
+            return "discover must return a non-empty dict"
+        cid = out.get("capability_id")
+        if cid is not None and cid != m.capability_id:
+            return f"discover capability_id {_diag(cid)!r} != manifest {m.capability_id!r}"
+        ver = out.get("version")
+        if cid is not None and ver is not None and ver != m.version:
+            return f"discover version {_diag(ver)!r} != manifest {m.version!r}"
+        ops = out.get("operations")
+        if ops is not None:
+            if not isinstance(ops, (list, tuple, set)) or not all(isinstance(o, str) for o in ops):
+                return "discover operations must be a list of strings"
+            if set(ops) != set(m.operations):
+                return (f"discover operations {sorted(set(ops))} != "
+                        f"manifest operations {sorted(m.operations)}")
+        return None
+    return check
+
+
+async def contract_test(registry: CapabilityRegistry, key: str, cases: list[ContractCase],
+                        timeout: float = 30, *, probes: bool = True) -> ContractReport:
+    """Run cases directly against the connector (bypasses ACTIVE gate, used pre-activation).
+
+    With ``probes`` (default), validate_config/health/discover must conform
+    first; any probe failure skips the invoke cases (no side effects against
+    a misconfigured or misidentified connector) and fails the report.
+    """
+    rep = ContractReport(key)
+    m = registry.manifest(key)
+    cls = PROTOCOLS.get(m.protocol)
+    if cls is None:
+        rep.failed.append(f"protocol {m.protocol!r} is not registered")
+        return rep
+    try:
+        conn = cls(m, factory=registry.factory(key))
+    except Exception as e:
+        rep.failed.append(f"connector construction failed: {type(e).__name__}")
+        return rep
+    try:
+        if probes:
+            await _probe(rep, "validate_config", conn.validate_config(), timeout,
+                         _check_validate_config)
+            await _probe(rep, "health", conn.health(), timeout, _check_health)
+            await _probe(rep, "discover", conn.discover(), timeout, _check_discover(m))
+            if rep.failed:
+                rep.failed.append("invoke cases skipped: conformance probes failed")
+                return rep
+        if not cases:
+            rep.failed.append("no contract cases provided")
+            return rep
+        categories = {c.value for c in ErrorCategory}
         for i, c in enumerate(cases):
             op = m.operations.get(c.operation)
             label = f"case[{i}] {c.operation}"
             if op is None:
                 rep.failed.append(f"{label}: operation not declared")
+                continue
+            if c.expect_error is not None and c.expect_error not in categories:
+                rep.failed.append(f"{label}: expect_error {c.expect_error!r} is not an ErrorCategory")
                 continue
             ctx = InvocationContext(new_id("trc_"), "contract-test", f"ct-{i}", "contract-test", 1,
                                     new_id(), None, "test")
@@ -56,6 +155,12 @@ async def contract_test(registry: CapabilityRegistry, key: str, cases: list[Cont
                 out = await asyncio.wait_for(conn.invoke(c.operation, c.input, ctx), timeout)
                 if isinstance(out, Result):
                     out = out.output
+            except (asyncio.TimeoutError, TimeoutError):
+                if c.expect_error == ErrorCategory.TIMEOUT.value:
+                    rep.passed += 1
+                else:
+                    rep.failed.append(f"{label}: timeout after {timeout}s")
+                continue
             except UAOError as e:
                 if c.expect_error == e.category.value:
                     rep.passed += 1
@@ -73,10 +178,21 @@ async def contract_test(registry: CapabilityRegistry, key: str, cases: list[Cont
                 rep.failed.append(f"{label}: output schema: {errs[0]}")
             elif c.expect_output is not None and out != c.expect_output:
                 rep.failed.append(f"{label}: output mismatch")
-            elif c.check is not None and not c.check(out):
-                rep.failed.append(f"{label}: check failed")
+            elif c.check is not None:
+                try:
+                    checked = c.check(out)
+                except Exception as e:
+                    rep.failed.append(f"{label}: check raised {type(e).__name__}")
+                    continue
+                if not checked:
+                    rep.failed.append(f"{label}: check failed")
+                else:
+                    rep.passed += 1
             else:
                 rep.passed += 1
     finally:
-        await conn.close()
+        try:
+            await asyncio.wait_for(conn.close(), timeout)
+        except Exception as e:
+            rep.failed.append(f"close: {type(e).__name__}")
     return rep
