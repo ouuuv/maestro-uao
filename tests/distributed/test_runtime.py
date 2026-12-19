@@ -74,7 +74,9 @@ def test_saga_compensation_in_reverse_order(cluster):
 def test_pause_resume_and_cancel_running(cluster):
     c = cluster.token("acme", ["submitter", "operator"])
     cluster.worker("acme", CAPS)
-    r = c.post("/v1/workflows", wf(t("a"), t("b", deps=["a"])))
+    # sleep keeps the workflow RUNNING until the pause lands (echo tasks now finish in
+    # milliseconds with the event-driven scheduler, UAO-X10-006)
+    r = c.post("/v1/workflows", wf(t("a", "sleep", input={"seconds": 6}), t("b", deps=["a"])))
     c.post(f"/v1/workflows/{r['workflow_id']}/pause")
     time.sleep(0.8)
     w = c.get(f"/v1/workflows/{r['workflow_id']}")

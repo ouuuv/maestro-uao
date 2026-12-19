@@ -77,11 +77,31 @@ class Config:
 
 
 def _wakes(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """After a successful call, wake long-polling lease requests: the call may have made tasks claimable."""
+    """After a successful call, wake long-polling lease requests: the call may have made tasks claimable.
+
+    Also wakes the scheduler loop: the call may have dirtied a workflow (dependency
+    promotion, workflow finish) that only ``scheduler_pass`` can advance."""
     @functools.wraps(fn)
     def wrapper(self: "Service", *a: Any, **k: Any) -> Any:
         out = fn(self, *a, **k)
         self.notify_ready()
+        self.wake_scheduler()
+        return out
+    return wrapper
+
+
+def _schedules(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """After a successful call, wake the scheduler loop without waking lease polls.
+
+    ``submit``/``complete`` only dirty a workflow; nothing is claimable until
+    ``scheduler_pass`` promotes it, and that pass then calls ``notify_ready``.
+    Waking lease polls here would only buy empty claim queries. Without this
+    wake, promotion waits for the control-plane tick (UAO-X10-006: a fixed
+    ~tick of orchestration overhead per dependency hand-off)."""
+    @functools.wraps(fn)
+    def wrapper(self: "Service", *a: Any, **k: Any) -> Any:
+        out = fn(self, *a, **k)
+        self.wake_scheduler()
         return out
     return wrapper
 
@@ -101,6 +121,11 @@ class Service:
         self._ready_cond = threading.Condition()
         self._ready_seq = 0
         self.ready_broadcast: Callable[[], None] | None = None
+        # Scheduler wakeup (UAO-X10-006): set by the control plane so a dirtied workflow is
+        # advanced immediately instead of at the next tick. The tick remains the fallback
+        # (retries, deadlines, lease recovery, a lost wakeup), so correctness never
+        # depends on this callback firing.
+        self.scheduler_wake: Callable[[], None] | None = None
         self.leases = PartitionLeases(db, member_id, ttl=self.cfg.partition_ttl, address=address, version=version)
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
@@ -265,6 +290,7 @@ class Service:
         return out
 
     # ------------------------------------------------------------------ workflows
+    @_schedules
     def submit(self, p: Principal, spec: dict, *, trace_id: str | None = None) -> dict:
         tenant = scope_tenant(p, spec.get("tenant_id"))
         require(p, "workflow.submit", tenant)
@@ -519,6 +545,14 @@ class Service:
             except Exception:  # best effort: other replicas still re-check every lease_recheck_s
                 self.metrics["ready_broadcast_errors"] = self.metrics.get("ready_broadcast_errors", 0) + 1
 
+    def wake_scheduler(self) -> None:
+        """Ask the control plane to run ``scheduler_pass`` now (best effort; tick is the fallback)."""
+        if self.scheduler_wake is not None:
+            try:
+                self.scheduler_wake()
+            except Exception:  # a lost wakeup only costs one tick of latency
+                self.metrics["scheduler_wake_errors"] = self.metrics.get("scheduler_wake_errors", 0) + 1
+
     def wait_ready(self, seen: int, timeout: float) -> int:
         """Block until notify_ready() is called after `seen` was read, or `timeout` elapses."""
         with self._ready_cond:
@@ -649,6 +683,7 @@ class Service:
             c.execute("UPDATE tasks SET checkpoint=?, updated_at=? WHERE task_id=?", (dumps(state), time.time(), task_id))
         return {"ok": True}
 
+    @_schedules
     def complete(self, p: Principal, task_id: str, epoch: int, output: Any) -> dict:
         output = redact(output)  # defence in depth: handler output never persists secrets
         if len(dumps(output)) > MAX_PAYLOAD_BYTES:

@@ -54,12 +54,12 @@ class LocalCluster:
     """Control-plane replicas as threads in this process; workers as threads (fast tests)."""
 
     def __init__(self, dsn: str, workdir: str, *, replicas: int = 1, config: Config | None = None,
-                 relay_poster: Any = None, extensions: list[Any] | None = None):
+                 relay_poster: Any = None, extensions: list[Any] | None = None, tick_s: float = 0.05):
         self.dsn, self.workdir = dsn, workdir
         self.cfg = config or Config(partitions=4, partition_ttl=2.0, node_ttl=4.0, retry_base_s=0.05,
                                     allow_private_webhooks=True, outbox_backoff_s=0.02)
         self.admin_token = bootstrap_admin(Database(dsn), partitions=self.cfg.partitions)
-        self.cps = [ControlPlane(Database(dsn), member_id=f"cp-{i}", config=self.cfg, tick_s=0.05,
+        self.cps = [ControlPlane(Database(dsn), member_id=f"cp-{i}", config=self.cfg, tick_s=tick_s,
                                  relay_poster=relay_poster, extensions=[f() for f in extensions or []]).start()
                     for i in range(replicas)]
         self.admin = Client([c.url for c in self.cps], self.admin_token)

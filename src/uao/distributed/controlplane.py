@@ -52,6 +52,10 @@ class ControlPlane:
                            base_backoff=self.cfg.outbox_backoff_s, **kw)
         self.tracer = Tracer(db, service=f"control-plane/{self.member_id}")
         self._stop = threading.Event()
+        # Event-driven scheduler (UAO-X10-006): submit/complete wake the loop immediately;
+        # tick_s remains the fallback cadence for retries/deadlines/recovery.
+        self._sched_wake = threading.Event()
+        self.svc.scheduler_wake = self._wake_scheduler
         self._threads: list[threading.Thread] = []
         self.loop_errors = 0
         self.db_available = True
@@ -77,8 +81,19 @@ class ControlPlane:
             self._threads.append(lt)
         return self
 
+    def _wake_scheduler(self) -> None:
+        self._sched_wake.set()
+        if self.svc.ready_broadcast is not None:
+            # the partition owner may be another replica: its LISTEN loop wakes its scheduler
+            try:
+                self.svc.ready_broadcast()
+            except Exception:  # best effort: the owner's tick is the fallback
+                self.svc.metrics["ready_broadcast_errors"] = \
+                    self.svc.metrics.get("ready_broadcast_errors", 0) + 1
+
     def stop(self) -> None:
         self._stop.set()
+        self._sched_wake.set()
         self.svc.notify_ready(broadcast=False)  # release waiting long-polls promptly
         self.srv.shutdown()
         self.srv.server_close()
@@ -103,6 +118,7 @@ class ControlPlane:
                         for n in conn.notifies(timeout=1.0):
                             if n.payload != self.member_id:
                                 self.svc.notify_ready(broadcast=False)
+                                self._sched_wake.set()  # a workflow dirtied elsewhere may be ours to advance
             except Exception:  # connection lost: waiters fall back to lease_recheck_s until reconnected
                 self.listen_errors += 1
             finally:
@@ -112,6 +128,9 @@ class ControlPlane:
     def _loop(self) -> None:
         last_lease = 0.0
         while not self._stop.is_set():
+            # Clear before the pass: a wakeup landing during the pass stays set, so the
+            # wait below returns at once and the next pass sees the newly dirtied workflow.
+            self._sched_wake.clear()
             try:
                 now = time.time()
                 if now - last_lease >= min(1.0, self.cfg.partition_ttl / 4):
@@ -132,7 +151,7 @@ class ControlPlane:
             except Exception:  # pragma: no cover - logged, loop continues
                 self.loop_errors += 1
                 log.exception("control loop error")
-            self._stop.wait(self.tick_s)
+            self._sched_wake.wait(self.tick_s)  # event-driven; tick is the fallback cadence
 
     # ------------------------------------------------------------ plumbing
     def _map_error(self, e: Exception) -> tuple[int, dict]:
