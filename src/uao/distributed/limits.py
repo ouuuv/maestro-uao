@@ -20,6 +20,10 @@ import time
 from .db import Cursor
 
 DAY = 86400.0
+# Maximum interval between worker lease renewals (_renew_loop clamps to this);
+# shared with the control plane, whose renewal-silence floor is a multiple of it
+# (ADR-0030), so the two sides cannot drift apart.
+MAX_LEASE_RENEW_INTERVAL_S = 5.0
 
 
 class LimitExceeded(Exception):

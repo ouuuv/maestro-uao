@@ -34,6 +34,7 @@ from typing import Any, Callable
 from .. import __version__
 from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext, reject_revealed_artifact
 from .http import Client, HTTPError
+from .limits import MAX_LEASE_RENEW_INTERVAL_S
 from .secret_provider import SecretProvider, scrub
 from .tracing import Tracer, parse_traceparent
 
@@ -52,6 +53,10 @@ class WorkerConfig:
     heartbeat_s: float = 2.0
     poll_wait_s: float = 2.0
     forward_s: float = 0.5
+    # sent (acknowledged) reports kept in buffer.db for local forensics; older sent
+    # reports are pruned so disk use is bounded. Unsent reports are never pruned.
+    # 0 keeps none; negative disables pruning (unbounded, operator opt-out).
+    buffer_retention: int = 1000
     ca: str | None = None
     cert: str | None = None
     key: str | None = None
@@ -85,12 +90,17 @@ class Worker:
         self._inflight = 0
         self._slots = threading.Condition()
         self.stats = {"executed": 0, "reported": 0, "stale_discarded": 0, "buffered_while_offline": 0,
-                      "cp_unreachable": 0, "lease_requests": 0, "secret_values_scrubbed": 0}
+                      "cp_unreachable": 0, "lease_requests": 0, "reports_pruned": 0,
+                      "secret_values_scrubbed": 0}
         self.cp_reachable = True
 
     # ------------------------------------------------------------ identity & buffer
     def _db(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.buf_path, timeout=30, isolation_level=None)
+        # effective only for a fresh database file: pruning can then return freed
+        # pages to the OS via incremental_vacuum. A legacy file (auto_vacuum=NONE)
+        # keeps freed pages on the freelist for reuse until an operator VACUUM.
+        c.execute("PRAGMA auto_vacuum=INCREMENTAL")
         c.execute("PRAGMA journal_mode=WAL")
         return c
 
@@ -98,7 +108,56 @@ class Worker:
         c = self._db()
         c.execute("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, epoch INTEGER,"
                   " kind TEXT, payload TEXT, created_at REAL, sent INTEGER DEFAULT 0, outcome TEXT)")
+        # pending scans (forward loop, drain) must not walk every report ever sent;
+        # IF NOT EXISTS doubles as the migration for pre-existing buffer.db files
+        c.execute("CREATE INDEX IF NOT EXISTS idx_reports_sent_id ON reports(sent, id)")
+        self._prune_sent(c)  # bound a legacy backlog once at startup
         c.close()
+
+    def _prune_sent(self, c: sqlite3.Connection) -> int:
+        """Delete acknowledged reports beyond the retention bound; never touch unsent ones.
+
+        A report is sent=1 only after the control plane answered (accepted, or a
+        terminal 409/404/error outcome), so deleting it cannot lose an unreported
+        result or break dedup/resume: exactly-once effect rests on the CP lease
+        epoch, not on the local copy. One DELETE statement is atomic — a crash
+        mid-prune rolls back or commits whole, never a partial unsafe state.
+
+        Pruning is housekeeping, never fatal: a failure is logged and retried
+        on the next pass, so it cannot block worker startup (_init_buffer) or
+        kill the forward loop.
+        """
+        keep = self.cfg.buffer_retention
+        if keep < 0:
+            return 0
+        try:
+            cur = c.execute(
+                "DELETE FROM reports WHERE sent=1 AND id NOT IN"
+                " (SELECT id FROM reports WHERE sent=1 ORDER BY id DESC LIMIT ?)", (keep,))
+        except Exception:
+            log.warning("buffer prune failed; will retry on a later pass", exc_info=True)
+            return 0
+        n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        if n:
+            stats = getattr(self, "stats", None)  # _init_buffer prunes before stats exist
+            if stats is not None:
+                stats["reports_pruned"] = stats.get("reports_pruned", 0) + n
+            try:
+                # executescript runs the pragma to completion on every supported
+                # Python: a bare execute() frees only one page, and on Python 3.11
+                # .fetchall() does not step incremental_vacuum to completion
+                # either (CI test(3.11): freelist_count stayed 327). Atomicity is
+                # unaffected: this connection is autocommit (isolation_level=None),
+                # so the single DELETE above already committed atomically before
+                # this separate, non-fatal housekeeping step; executescript's
+                # implicit commit therefore has no pending transaction to split,
+                # and it leaves no open cursor/statement lock behind.
+                c.executescript("PRAGMA incremental_vacuum;")
+            except Exception:
+                # rows are already deleted; freed pages stay on the freelist
+                # for reuse, so this only delays returning them to the OS
+                log.warning("incremental_vacuum after buffer prune failed", exc_info=True)
+        return n
 
     def _identity(self) -> tuple[str, str]:
         ident = Path(self.cfg.state_dir) / "identity.json"
@@ -254,7 +313,7 @@ class Worker:
         self._forward_once()
 
     def _renew_loop(self, ctx: TaskContext, stop: threading.Event) -> None:
-        interval = max(0.2, min(5.0, float(ctx.task["timeout_s"]) / 3))
+        interval = max(0.2, min(MAX_LEASE_RENEW_INTERVAL_S, float(ctx.task["timeout_s"]) / 3))
         while not stop.wait(interval):
             if self.crashed.is_set():
                 return
@@ -334,6 +393,7 @@ class Worker:
         try:
             rows = c.execute("SELECT id, task_id, epoch, kind, payload FROM reports WHERE sent=0 ORDER BY id LIMIT 100"
                              ).fetchall()
+            sent_any = False
             for rid, task_id, epoch, kind, payload in rows:
                 body = {"lease_epoch": epoch, **json.loads(payload)}
                 try:
@@ -352,7 +412,10 @@ class Worker:
                     self.cp_reachable = False
                     return
                 c.execute("UPDATE reports SET sent=1, outcome=? WHERE id=?", (outcome, rid))
+                sent_any = True
                 self.cp_reachable = True
+            if sent_any:
+                self._prune_sent(c)
         finally:
             c.close()
 
@@ -392,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", default=__version__)
     ap.add_argument("--heartbeat", type=float, default=2.0)
     ap.add_argument("--poll-wait", type=float, default=2.0)
+    ap.add_argument("--buffer-retention", type=int, default=1000,
+                    help="acknowledged reports kept in buffer.db (0=none, negative=unbounded)")
     ap.add_argument("--ca")
     ap.add_argument("--cert")
     ap.add_argument("--key")
@@ -405,7 +470,8 @@ def main(argv: list[str] | None = None) -> int:
     w = Worker(WorkerConfig(cp_urls=a.cp.split(","), state_dir=a.state_dir, enrollment_token=tok,
                             capabilities=[c for c in a.capabilities.split(",") if c], labels=labels,
                             max_concurrency=a.concurrency, version=a.version, heartbeat_s=a.heartbeat,
-                            poll_wait_s=a.poll_wait, ca=a.ca, cert=a.cert, key=a.key,
+                            poll_wait_s=a.poll_wait, buffer_retention=a.buffer_retention,
+                            ca=a.ca, cert=a.cert, key=a.key,
                             secrets_policy=a.secrets_policy, secrets_dir=a.secrets_dir))
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=w.drain_and_stop, daemon=True).start())
     signal.signal(signal.SIGINT, lambda *_: w.kill())
