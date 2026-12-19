@@ -32,7 +32,6 @@ from typing import Any, Callable
 from .. import __version__
 from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext
 from .http import Client, HTTPError
-from .limits import MAX_LEASE_RENEW_INTERVAL_S
 from .secret_provider import SecretProvider, scrub
 from .tracing import Tracer, parse_traceparent
 
@@ -249,7 +248,7 @@ class Worker:
         self._forward_once()
 
     def _renew_loop(self, ctx: TaskContext, stop: threading.Event) -> None:
-        interval = max(0.2, min(MAX_LEASE_RENEW_INTERVAL_S, float(ctx.task["timeout_s"]) / 3))
+        interval = max(0.2, min(5.0, float(ctx.task["timeout_s"]) / 3))
         while not stop.wait(interval):
             if self.crashed.is_set():
                 return
