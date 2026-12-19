@@ -13,7 +13,7 @@
 ## 1. الحصول على الشيفرة
 
 ```bash
-git clone https://github.com/uooouy/maestro-uao.git
+git clone https://github.com/ouuuv/maestro-uao.git
 cd maestro-uao
 ```
 
