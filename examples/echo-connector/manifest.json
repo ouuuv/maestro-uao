@@ -1,0 +1,47 @@
+{
+  "manifest_version": "1.0",
+  "capability_id": "example.echo",
+  "name": "example.echo",
+  "description": "Example echo connector (implemented from the UAO-P04-011 scaffold).",
+  "kind": "tool",
+  "version": "0.1.0",
+  "publisher": "maestro-uao",
+  "source": {
+    "type": "internal"
+  },
+  "protocol": "example-echo",
+  "operations": [
+    {
+      "name": "echo",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "echo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "echo"
+        ]
+      },
+      "idempotent": true,
+      "timeout_seconds": 30
+    }
+  ],
+  "permissions": {},
+  "resource_limits": {},
+  "risk_class": "low",
+  "owner": "maestro-uao",
+  "auth_profile": null
+}

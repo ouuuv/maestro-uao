@@ -22,6 +22,7 @@ _PROTOCOL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _OPERATION = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _AUTH_REF = re.compile(r"^env:[A-Z_][A-Z0-9_]{0,127}$")
 _CLASS_NAME = re.compile(r"^[A-Z][A-Za-z0-9]{0,63}$")
+_OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 
 
 def _invalid(message: str) -> UAOError:
@@ -60,8 +61,8 @@ def render_connector_scaffold(
         raise _invalid("operations must be non-empty, unique, lowercase identifiers")
     if auth_profile is not None and not _AUTH_REF.fullmatch(auth_profile):
         raise _invalid("auth_profile must be an env:NAME reference, never a credential value")
-    if not owner.strip():
-        raise _invalid("owner must be non-empty")
+    if not _OWNER.fullmatch(owner):
+        raise _invalid("owner must be a plain identifier (letters, digits, . _ @ -)")
 
     manifest: dict[str, Any] = {
         "manifest_version": "1.0",
@@ -128,6 +129,8 @@ must pass before any invoke case runs.
 """
 import asyncio
 import json
+
+import pytest
 from pathlib import Path
 
 from uao.core.manifest import parse_manifest
@@ -150,6 +153,8 @@ def test_manifest_parses_and_probes_pass():
     assert discovered["operations"] == list(manifest.operations)
 
 
+@pytest.mark.xfail(reason="scaffold not implemented yet: replace the placeholder "
+                          "case with a real one and remove this marker", strict=True)
 def test_contract():
     manifest = parse_manifest(json.loads((HERE / "manifest.json").read_text()))
     register_protocol({cls})
@@ -159,7 +164,7 @@ def test_contract():
     # ContractCase({ops[0]!r}, {{"...": "..."}}, expect_output={{...}})
     report = asyncio.run(contract_test(
         registry, manifest.key,
-        [ContractCase({ops[0]!r}, {{}}, expect_error="UNSUPPORTED_OPERATION")]))
+        [ContractCase({ops[0]!r}, {{}}, expect_output={{"TODO": "real expected output"}})]))
     assert report.ok, report.failed
 '''
     readme = f"""# {capability_id} connector (scaffold)
@@ -198,6 +203,13 @@ def write_connector_scaffold(dest: str | Path, capability_id: str, **kwargs: Any
     root.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for path, content in targets.items():
-        path.write_text(content, encoding="utf-8")
+        # O_EXCL: atomic no-overwrite, and a symlink at the target is refused
+        # rather than followed (the exists() pre-check above is only for a
+        # clean error message listing every conflict at once).
+        try:
+            with open(path, "x", encoding="utf-8") as fh:
+                fh.write(content)
+        except FileExistsError:
+            raise _invalid(f"refusing to overwrite existing file: {path}") from None
         written.append(path)
     return written

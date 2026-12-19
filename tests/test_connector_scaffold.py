@@ -79,3 +79,27 @@ def test_write_refuses_overwrite_and_leaves_dest_untouched(tmp_path):
         write_connector_scaffold(dest, "acme.echo", protocol="acme-echo")
     assert (dest / "connector.py").read_text() == "# mine\n"
     assert not (dest / "manifest.json").exists()
+
+
+def test_owner_must_be_plain_identifier():
+    with pytest.raises(UAOError):
+        render_connector_scaffold("acme.echo", protocol="acme", owner='x"}; import os #')
+    files = render_connector_scaffold("acme.echo", protocol="acme", owner="team@example.com")
+    assert json.loads(files["manifest.json"])["owner"] == "team@example.com"
+
+
+def test_write_refuses_symlink_target(tmp_path):
+    dest = tmp_path / "acme"
+    dest.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("# outside\n")
+    (dest / "connector.py").symlink_to(outside)
+    with pytest.raises(UAOError):
+        write_connector_scaffold(dest, "acme.echo", protocol="acme-echo")
+    assert outside.read_text() == "# outside\n"
+
+
+def test_generated_contract_test_is_xfail_until_implemented():
+    files = render_connector_scaffold("acme.echo", protocol="acme-echo")
+    assert "xfail" in files["test_connector.py"]
+    assert "strict=True" in files["test_connector.py"]
