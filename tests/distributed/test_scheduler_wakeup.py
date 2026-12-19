@@ -141,17 +141,44 @@ def test_event_burst_is_coalesced_into_few_light_passes(dsn, tmp_path):
 
 
 def test_scheduler_wake_reaches_partition_owner_on_other_replica_postgresql(pg_dsn, tmp_path):
-    # tick_s=30 on both replicas: a workflow submitted to replica 0 whose partition
-    # replica 1 owns can only be promoted/finished quickly if the uao_sched NOTIFY
-    # wakes replica 1's scheduler (and uao_ready then wakes the waiting lease poll).
+    # A workflow submitted to replica 0 whose partition replica 1 owns can only be
+    # promoted/finished quickly if the uao_sched NOTIFY wakes replica 1's scheduler
+    # (and uao_ready then wakes the waiting lease poll) -- provided no tick-cadence
+    # pass can do the promotion instead, so tick_s=30 during the measured phase.
+    #
+    # Setup needs the opposite cadence, and conflating the two is what made this
+    # test fail in CI ("replica 1 holds no partition") before it exercised the
+    # channel at all: replica 0 starts first and, as the sole live member,
+    # acquires all 4 partitions; it releases the surplus only on a later
+    # leases.tick(), once replica 1 is a live member and the fair share drops
+    # to 2. With tick_s=30 from the start both loops park for ~30 s before that
+    # redistribution can happen (partition_ttl=30 does not help: expiry alone
+    # moves nothing while both loops sleep). So distribute first on a short
+    # tick, wait for actual ownership on both replicas, then raise tick_s to
+    # 30 and let both loops re-park -- their last full pass is then recent, so
+    # the next full (tick) pass is ~30 s away and only wake-driven light passes
+    # can advance the workflows below. lease_recheck_s=30 throughout, so the
+    # lease poll likewise cannot be rescued by its recheck fallback.
     cfg = _cfg(partition_ttl=30.0, node_ttl=30.0, lease_recheck_s=30.0)
-    c = LocalCluster(pg_dsn, str(tmp_path), replicas=2, config=cfg, tick_s=30.0)
+    c = LocalCluster(pg_dsn, str(tmp_path), replicas=2, config=cfg, tick_s=0.25)
     try:
         assert wait_for(lambda: all(cp.listening for cp in c.cps), 10, msg="both replicas LISTENing")
+        try:
+            wait_for(lambda: c.cps[0].svc.leases.held and c.cps[1].svc.leases.held, 15,
+                     msg="partitions distributed across both replicas")
+        except TimeoutError as e:
+            raise AssertionError(
+                "partitions not distributed across replicas within 15s: "
+                f"replica 0 holds {sorted(c.cps[0].svc.leases.held)}, "
+                f"replica 1 holds {sorted(c.cps[1].svc.leases.held)} "
+                "(cross-replica uao_sched path cannot be exercised)") from e
+        for cp in c.cps:
+            cp.tick_s = 30.0
+        time.sleep(1.0)  # > setup tick: both loops re-park on the long timeout
+        other_parts = set(c.cps[1].svc.leases.held)
+        assert other_parts, "replica 1 holds no partition after re-parking on tick_s=30"
         c.worker("acme", ["echo"], concurrency=2, poll_wait_s=10.0)
         alice = c.token("acme", ["submitter"])
-        other_parts = set(c.cps[1].svc.leases.held)
-        assert other_parts, "replica 1 holds no partition"
         time.sleep(1.0)  # worker enrolled and long-polling
         cross = 0
         for i in range(12):
@@ -164,5 +191,10 @@ def test_scheduler_wake_reaches_partition_owner_on_other_replica_postgresql(pg_d
             assert w["status"] == "SUCCEEDED" and dt < 5.0, f"workflow {i} took {dt:.2f}s with tick_s=30"
             cross += w["part"] in other_parts
         assert cross >= 1, "no workflow landed on replica 1's partitions; cross-replica path not exercised"
+        # the partitions counted as cross-replica must have stayed replica 1's
+        # for the whole measured phase, or the count above proves nothing
+        assert other_parts <= set(c.cps[1].svc.leases.held), (
+            f"replica 1 lost partitions during measurement: had {sorted(other_parts)}, "
+            f"now holds {sorted(c.cps[1].svc.leases.held)}")
     finally:
         c.close()
