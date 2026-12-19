@@ -17,9 +17,11 @@ Orchestration time is separated from capability time: the workload is a 2-task c
 
 Optionally ``--kill-worker-step N`` SIGKILLs one worker half-way through step N and reports the
 recovery time: kill -> completion of the last task that the killed worker had leased. Recovery is
-bounded by min(lease expiry = task timeout_s + lease grace, node-liveness TTL) + scheduler tick:
-a silent node's leases are recovered early once heartbeat AND lease renewal are
-both stale beyond node_ttl (dual silence; UAO-X10-005, ADR-0030; see
+bounded by min(lease expiry = task timeout_s + lease grace,
+max(node-liveness TTL, 10s renewal-silence floor)) + scheduler tick:
+a silent node's leases are recovered early once heartbeat is stale beyond
+node_ttl AND lease renewal is stale beyond max(node_ttl, 2x5s) (dual silence
+with an independent renewal floor; UAO-X10-005, ADR-0030; see
 TEST_EVIDENCE/phase4/load/x10-005/README.md).
 
 All raw per-workflow samples are written with the summary so the numbers can be recomputed.

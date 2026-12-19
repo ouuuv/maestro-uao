@@ -2,14 +2,15 @@
 """Worker-crash recovery timing (Work ID UAO-X10-005, ADR-0030).
 
 A raw node leases one task and then goes silent (crash: no heartbeat, no renew,
-no report). Scaled config node_ttl=1.0s, lease_grace=0.2s, task timeout_s=6.0s,
+no report). Config node_ttl=1.0s, lease_grace=0.2s, task timeout_s=30.0s,
 scheduler tick 0.05s, so the components are separable: node-liveness detection
-(~node_ttl) vs lease expiry (timeout_s + grace). Reports crash->OFFLINE,
+(~node_ttl), the renewal-silence floor max(node_ttl, 2x5s)=10s, and lease
+expiry (timeout_s + grace = 30.2s). Reports crash->OFFLINE,
 crash->recovered (READY/requeued or NEEDS_RECONCILIATION) and crash->terminal
 for an idempotent and a non-idempotent task, median of N reps.
 
 Single-host SQLite measurement; it proves the recovery bound tracks
-min(timeout_s+grace, node_ttl)+tick, not multi-host behaviour.
+min(timeout_s+grace, max(node_ttl, 10s))+tick, not multi-host behaviour.
 
     python benchmarks/recovery_bench.py [reps]
 """
@@ -41,7 +42,7 @@ def one(idempotent: bool) -> dict:
                                          {"enrollment_token": tok, "capabilities": ["echo"]})
         nc = Client(cluster.urls, node["node_token"])
         c.post("/v1/workflows", {"name": "bench", "tasks": [
-            {"name": "a", "capability": "echo", "timeout_s": 6.0, "idempotent": idempotent,
+            {"name": "a", "capability": "echo", "timeout_s": 30.0, "idempotent": idempotent,
              "max_attempts": 3}]})
         leased = wait_for(lambda: nc.post("/v1/nodes/lease", {"wait_s": 1})["tasks"], 10)[0]
         t0 = time.time()  # crash
@@ -49,7 +50,7 @@ def one(idempotent: bool) -> dict:
             cluster.worker("acme", ["echo"])
         offline_at = recovered_at = terminal_at = None
         task = {}
-        while time.time() - t0 < 20:
+        while time.time() - t0 < 40:
             nodes = {n["node_id"]: n for n in cluster.admin.get("/v1/nodes")}
             if offline_at is None and nodes[node["node_id"]]["status"] == "OFFLINE":
                 offline_at = time.time() - t0
@@ -68,7 +69,7 @@ def one(idempotent: bool) -> dict:
 
 def main() -> None:
     reps = int(sys.argv[1]) if len(sys.argv) > 1 else 3
-    out: dict = {"config": {"node_ttl": 1.0, "lease_grace": 0.2, "timeout_s": 6.0, "tick_s": 0.05},
+    out: dict = {"config": {"node_ttl": 1.0, "lease_grace": 0.2, "timeout_s": 30.0, "tick_s": 0.05},
                  "runs": []}
     for idem in (True, False):
         runs = [one(idem) for _ in range(reps)]

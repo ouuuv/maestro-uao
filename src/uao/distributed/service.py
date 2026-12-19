@@ -924,12 +924,20 @@ class Service:
         # A RUNNING task is recoverable when its lease expired, OR when its owner node is known
         # silent on BOTH independent liveness signals (UAO-X10-005, ADR-0030): heartbeat older
         # than node_ttl (OFFLINE, or DRAINING that silent) AND no lease claim/renewal for longer
-        # than node_ttl. Heartbeat and renewal run on independent worker threads and renew()
-        # does not touch last_heartbeat, so heartbeat silence alone can be a dead heartbeat
-        # thread on a node still executing and renewing -- recovering then would requeue a live
-        # idempotent task or push a live non-idempotent one into reconciliation. The last
-        # claim/renew instant is lease_until - timeout_s - lease_grace, since claim and renew
-        # both set lease_until = now + timeout_s + lease_grace.
+        # than the renewal-silence threshold below. Heartbeat and renewal run on independent
+        # worker threads and renew() does not touch last_heartbeat, so heartbeat silence alone
+        # can be a dead heartbeat thread on a node still executing and renewing -- recovering
+        # then would requeue a live idempotent task or push a live non-idempotent one into
+        # reconciliation. The last claim/renew instant is lease_until - timeout_s - lease_grace,
+        # since claim and renew both set lease_until = now + timeout_s + lease_grace.
+        # The renewal threshold is NOT node_ttl alone: the worker renews every
+        # clamp(timeout_s/3, 0.2s, 5s) (_renew_loop), so at node_ttl <= 5s a threshold of
+        # node_ttl is crossed before the first scheduled renewal and the dual-silence guard is
+        # breached on a live task (reproduced: node_ttl=1s, dead heartbeat, non-idempotent
+        # sleep(8) entered NEEDS_RECONCILIATION after ~1.2s). Renewal silence therefore has an
+        # independent floor of two maximum renew intervals, max(node_ttl, 2*5s): at least two
+        # consecutive renewals must be missed. At the default node_ttl=10s the floor changes
+        # nothing; below it, early recovery is bounded by 10s instead of node_ttl.
         # Waiting out the remaining lease (timeout_s + grace) after the node is already known dead
         # only adds latency; the transition taken is identical either way, so fencing is unchanged:
         # idempotent tasks requeue and the next claim bumps lease_epoch (the old holder's renew/
@@ -938,13 +946,15 @@ class Service:
         # resolves reconciliation exactly once via the effects ledger.
         now = time.time()
         cutoff = now - self.cfg.node_ttl
+        renew_silence_s = max(self.cfg.node_ttl, 2 * 5.0)
+        renew_cutoff = now - renew_silence_s
         expired = self.db.query(
             "SELECT t.task_id, t.workflow_id FROM tasks t LEFT JOIN nodes nd ON nd.node_id=t.lease_owner"
             " WHERE t.part=? AND t.status='RUNNING' AND (t.lease_until<?"
             " OR (nd.status IN ('OFFLINE','DRAINING') AND nd.last_heartbeat<?"
             " AND t.lease_until - t.timeout_s - ? < ?))"
             " ORDER BY t.workflow_id",
-            (part, now, cutoff, self.cfg.lease_grace, cutoff))
+            (part, now, cutoff, self.cfg.lease_grace, renew_cutoff))
         if not expired:
             return 0
         n = 0
@@ -970,11 +980,12 @@ class Service:
                                   if t["lease_until"] is not None else None)
                     early = bool(nd and nd["status"] in ("OFFLINE", "DRAINING")
                                  and nd["last_heartbeat"] < cutoff
-                                 and last_renew is not None and last_renew < cutoff)
+                                 and last_renew is not None and last_renew < renew_cutoff)
                     if not early:
                         continue
                 cause = "lease expired" if lease_expired else \
-                    f"node silent (heartbeat and lease renewal stale > {self.cfg.node_ttl:g}s); lease recovered early"
+                    (f"node silent (heartbeat stale > {self.cfg.node_ttl:g}s and lease renewal "
+                     f"stale > {renew_silence_s:g}s); lease recovered early")
                 c.execute("UPDATE attempts SET status='LEASE_EXPIRED', finished_at=? WHERE task_id=? AND lease_epoch=?",
                           (now, t["task_id"], t["lease_epoch"]))
                 if t["cancel_requested"]:
