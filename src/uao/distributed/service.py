@@ -935,9 +935,11 @@ class Service:
         # node_ttl is crossed before the first scheduled renewal and the dual-silence guard is
         # breached on a live task (reproduced: node_ttl=1s, dead heartbeat, non-idempotent
         # sleep(8) entered NEEDS_RECONCILIATION after ~1.2s). Renewal silence therefore has an
-        # independent floor of two maximum renew intervals, max(node_ttl, 2*5s): at least two
-        # consecutive renewals must be missed. At the default node_ttl=10s the floor changes
-        # nothing; below it, early recovery is bounded by 10s instead of node_ttl.
+        # independent floor of three maximum renew intervals, max(node_ttl, 3*5s): with renewals
+        # at T, T+5, T+10, a 2-interval floor is crossed just after T+10 if only the T+5 renewal
+        # was missed and the T+10 request is delayed, so 2 intervals do not prove two missed
+        # renewals; 3 intervals do. Early recovery is therefore bounded by 15s at or below the
+        # default node_ttl=10s.
         # Waiting out the remaining lease (timeout_s + grace) after the node is already known dead
         # only adds latency; the transition taken is identical either way, so fencing is unchanged:
         # idempotent tasks requeue and the next claim bumps lease_epoch (the old holder's renew/
@@ -946,7 +948,7 @@ class Service:
         # resolves reconciliation exactly once via the effects ledger.
         now = time.time()
         cutoff = now - self.cfg.node_ttl
-        renew_silence_s = max(self.cfg.node_ttl, 2 * 5.0)
+        renew_silence_s = max(self.cfg.node_ttl, 3 * limits.MAX_LEASE_RENEW_INTERVAL_S)
         renew_cutoff = now - renew_silence_s
         expired = self.db.query(
             "SELECT t.task_id, t.workflow_id FROM tasks t LEFT JOIN nodes nd ON nd.node_id=t.lease_owner"

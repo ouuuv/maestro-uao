@@ -1,8 +1,8 @@
 """UAO-X10-005: early recovery of tasks leased to a silent node (ADR-0030).
 
 Scaled time: node_ttl=1s while task timeout_s=30s, so lease expiry alone would
-take ~31s. Early recovery is bounded by max(node_ttl, 2x5s renewal-silence
-floor) + one scheduler tick = ~10s here (the floor, not node_ttl, dominates
+take ~31s. Early recovery is bounded by max(node_ttl, 3x5s renewal-silence
+floor) + one scheduler tick = ~15s here (the floor, not node_ttl, dominates
 when node_ttl <= 5s; see ADR-0030), with fencing unchanged: stale holders
 get 409, non-idempotent tasks are never re-dispatched.
 """
@@ -58,7 +58,7 @@ def test_idempotent_task_recovered_early_not_lease_expiry(fast):
     elapsed = time.time() - t0
     assert w["status"] == "SUCCEEDED" and w["tasks"][0]["lease_owner"] == good.node_id
     assert w["tasks"][0]["attempts"] == 2
-    assert elapsed < 15.0, f"recovery took {elapsed:.2f}s; lease expiry would be ~31s"
+    assert elapsed < 20.0, f"recovery took {elapsed:.2f}s; lease expiry would be ~31s"
     assert "recovered early" in w["tasks"][0]["reason"]
     assert node_status(fast, node["node_id"]) == "OFFLINE"
     # fencing: the stale holder can neither renew nor complete over the new epoch
@@ -81,7 +81,7 @@ def test_non_idempotent_effect_raw_not_redispatched_after_early_recovery(fast, t
     t0 = time.time()
     task = wait_for(lambda: (lambda x: x if x["status"] == "NEEDS_RECONCILIATION" else None)(
         c.get(f"/v1/tasks/{leased['task_id']}")), 20)
-    assert time.time() - t0 < 15.0, "reconciliation must not wait out the 30s lease"
+    assert time.time() - t0 < 20.0, "reconciliation must not wait out the 30s lease"
     assert "non-idempotent" in task["reason"] and "recovered early" in task["reason"]
     # a replacement worker must never re-execute the raw effect automatically
     fast.worker("acme", ["effect.raw"])
@@ -107,7 +107,7 @@ def test_silent_draining_node_recovered_and_never_revived(fast):
     t0 = time.time()  # drained node dies silently instead of finishing/deregistering
     good = fast.worker("acme", ["echo"])
     w = fast.wait_workflow(c, wid, timeout=20)
-    assert time.time() - t0 < 15.0
+    assert time.time() - t0 < 20.0
     assert w["status"] == "SUCCEEDED" and w["tasks"][0]["lease_owner"] == good.node_id
     # drain intent survives silence: still DRAINING (not OFFLINE), and a heartbeat
     # racing back in does not revive it to ACTIVE or let it lease new work
@@ -168,7 +168,7 @@ def test_worker_kill_recovers_well_below_timeout(fast):
     # recovered attempt a short path by checking requeue, not full completion
     task = wait_for(lambda: (lambda x: x if x["attempts"] >= 2 else None)(
         c.get(f"/v1/workflows/{wid}")["tasks"][0]), 20)
-    assert time.time() - t0 < 15.0, "requeue after kill must track the renewal floor, not timeout_s"
+    assert time.time() - t0 < 20.0, "requeue after kill must track the renewal floor, not timeout_s"
     assert task["lease_owner"] != victim.node_id
 
 

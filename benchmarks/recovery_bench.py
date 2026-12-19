@@ -4,13 +4,13 @@
 A raw node leases one task and then goes silent (crash: no heartbeat, no renew,
 no report). Config node_ttl=1.0s, lease_grace=0.2s, task timeout_s=30.0s,
 scheduler tick 0.05s, so the components are separable: node-liveness detection
-(~node_ttl), the renewal-silence floor max(node_ttl, 2x5s)=10s, and lease
+(~node_ttl), the renewal-silence floor max(node_ttl, 3x5s)=15s, and lease
 expiry (timeout_s + grace = 30.2s). Reports crash->OFFLINE,
 crash->recovered (READY/requeued or NEEDS_RECONCILIATION) and crash->terminal
 for an idempotent and a non-idempotent task, median of N reps.
 
 Single-host SQLite measurement; it proves the recovery bound tracks
-min(timeout_s+grace, max(node_ttl, 10s))+tick, not multi-host behaviour.
+min(timeout_s+grace, max(node_ttl, 15s))+tick, not multi-host behaviour.
 
     python benchmarks/recovery_bench.py [reps]
 """
