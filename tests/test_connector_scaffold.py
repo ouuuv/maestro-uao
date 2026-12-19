@@ -61,7 +61,7 @@ def test_generated_test_compiles():
     {"capability_id": "acme.echo", "protocol": "acme", "operations": ["run", "run"]},
     {"capability_id": "acme.echo", "protocol": "acme", "operations": ["Run"]},
     {"capability_id": "acme.echo", "protocol": "acme",
-     "auth_profile": "sk-live-credential-value"},
+     "auth_profile": "sk-" + "live-" + "0" * 16},
     {"capability_id": "acme.echo", "protocol": "acme", "auth_profile": "env:lower"},
     {"capability_id": "acme.echo", "protocol": "acme", "kind": "not-a-kind"},
     {"capability_id": "acme.echo", "protocol": "acme", "owner": "  "},
