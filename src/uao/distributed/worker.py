@@ -134,9 +134,16 @@ class Worker:
             if stats is not None:
                 stats["reports_pruned"] = stats.get("reports_pruned", 0) + n
             try:
-                # .fetchall() steps the pragma to completion; a bare execute()
-                # frees only one page and leaves the statement (and its lock) open
-                c.execute("PRAGMA incremental_vacuum").fetchall()
+                # executescript runs the pragma to completion on every supported
+                # Python: a bare execute() frees only one page, and on Python 3.11
+                # .fetchall() does not step incremental_vacuum to completion
+                # either (CI test(3.11): freelist_count stayed 327). Atomicity is
+                # unaffected: this connection is autocommit (isolation_level=None),
+                # so the single DELETE above already committed atomically before
+                # this separate, non-fatal housekeeping step; executescript's
+                # implicit commit therefore has no pending transaction to split,
+                # and it leaves no open cursor/statement lock behind.
+                c.executescript("PRAGMA incremental_vacuum;")
             except Exception:
                 # rows are already deleted; freed pages stay on the freelist
                 # for reuse, so this only delays returning them to the OS

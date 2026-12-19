@@ -25,8 +25,21 @@ Correction (review 2026-12-19 §3.8): the first version of this fix claimed
 "gradual incremental_vacuum" returned pages to the OS. That was wrong — a
 bare `execute("PRAGMA incremental_vacuum")` steps once and frees a single
 page (measured locally before the correction at 50,000 reports: freelist
-3,228 pages, file 13,533,184 bytes after pruning to 1,000). The pragma is
-now stepped to completion with `.fetchall()`.
+3,228 pages, file 13,533,184 bytes after pruning to 1,000). Stepping it
+with `.fetchall()` was not sufficient either (see Python 3.11 below); the
+pragma is now run to completion with
+`executescript("PRAGMA incremental_vacuum;")`.
+
+Python 3.11 (CI `test(3.11)`, PR #27): with `.fetchall()`,
+`test_large_prune_returns_all_freed_pages` failed `assert 327 == 0` on
+`freelist_count` — on Python 3.11 `.fetchall()` does not step
+`PRAGMA incremental_vacuum` to completion. Fixed by replacing it with
+`executescript("PRAGMA incremental_vacuum;")`, which runs the pragma to
+completion and leaves no open cursor/statement lock; atomicity is
+unaffected because the connection is autocommit (`isolation_level=None`),
+so the single DELETE already committed atomically before this separate,
+non-fatal housekeeping step. Local verification is Python 3.12.3 only
+(no Python 3.11 locally); CI `test(3.11)` is the gate for this fix.
 
 After (measured locally 2026-12-19, Python 3.12.3 / SQLite 3.45.1, same
 synthetic ~180 B payload, retention 1000, one pending report, file size

@@ -165,9 +165,11 @@ def test_disk_bounded_by_retention(tmp_path):
 
 
 def test_large_prune_returns_all_freed_pages(tmp_path):
-    """PRAGMA incremental_vacuum must be stepped to completion (.fetchall()):
-    executing it without fetching frees only one page, leaving the rest on
-    the freelist and the file at its peak size (review 2026-12-19 §3.8)."""
+    """PRAGMA incremental_vacuum must run to completion (executescript):
+    executing it without stepping frees only one page, and on Python 3.11
+    .fetchall() does not complete it either (CI: assert 327 == 0 on
+    freelist_count), leaving the rest on the freelist and the file at its
+    peak size (review 2026-12-19 §3.8)."""
     w = make_worker(tmp_path, retention=10)
     c = w._db()
     payload = json.dumps({"output": {"result": "x" * 180}})
