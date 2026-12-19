@@ -235,3 +235,117 @@ def test_store_unit_atomic_write_and_digest(tmp_path):
     with pytest.raises(artifacts.ArtifactError):
         s.path("t1", "../../etc/passwd")
     assert not [f for _, _, fs in os.walk(tmp_path) for f in fs if f.startswith(".tmp-")]
+
+
+def _blobs(root):
+    return [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
+
+
+def test_quota_rejections_leave_no_unaccounted_blobs(dsn, tmp_path):
+    """Repeated distinct 429s must not fill the disk; a referenced dedup blob must never be deleted."""
+    cl = LocalCluster(dsn, str(tmp_path), config=_cfg(tmp_path, artifact_max_bytes=1000,
+                                                       artifact_tenant_quota_bytes=2500))
+    try:
+        sub = cl.token("acme", ["submitter"])
+        a = up(sub, b"a" * 1000, name="1.bin")
+        up(sub, b"b" * 1000, name="2.bin")
+        root = tmp_path / "artifacts"
+        assert len(_blobs(root)) == 2
+        for i in range(5):  # distinct contents, each over quota: no new blob may appear
+            with pytest.raises(HTTPError) as e:
+                up(sub, bytes([ord("c") + i]) * 1000, name=f"over-{i}.bin")
+            assert e.value.status == 429
+            assert len(_blobs(root)) == 2
+        assert sum(os.path.getsize(b) for b in _blobs(root)) == 2000
+        with pytest.raises(HTTPError) as e:  # same content as a referenced artifact: still 429 (row counts)
+            up(sub, b"a" * 1000, name="again.bin")
+        assert e.value.status == 429
+        assert sub.request("GET", f"/v1/artifacts/{a['artifact_id']}/content") == b"a" * 1000  # blob intact
+        assert len(sub.get("/v1/artifacts")["artifacts"]) == 2
+    finally:
+        cl.close()
+
+
+def test_concurrent_uploads_cannot_exceed_quota_or_strand_dedup_blob(dsn, tmp_path):
+    """Quota race: exactly the uploads that fit succeed; losers leave no blob, winners' blobs stay readable.
+
+    Runs on SQLite locally (BEGIN IMMEDIATE) and on PostgreSQL in CI (tenant advisory xact lock).
+    """
+    import threading
+
+    from uao.distributed.auth import Principal
+    from uao.distributed.migrations import migrate
+
+    migrate(Database(dsn), partitions=2)
+    store = artifacts.ArtifactStore(str(tmp_path / "store"))
+    p = Principal("user", "u1", "acme", ("submitter",))
+
+    def race(payloads, quota):
+        barrier = threading.Barrier(len(payloads))
+        results = []
+
+        def one(i, data):
+            barrier.wait(timeout=10)
+            try:
+                results.append(("ok", artifacts.upload(Database(dsn), store, p, data,
+                                                       name=f"r{i}.bin", quota=quota)))
+            except artifacts.ArtifactError as e:
+                results.append((e.status, None))
+
+        threads = [threading.Thread(target=one, args=(i, d)) for i, d in enumerate(payloads)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        assert all(not t.is_alive() for t in threads)
+        return results
+
+    # distinct contents, quota fits exactly one: one winner, the rest 429, exactly one blob on disk
+    results = race([bytes([65 + i]) * 600 for i in range(6)], quota=1000)
+    assert sorted(str(r[0]) for r in results) == ["429"] * 5 + ["ok"]
+    assert len(_blobs(tmp_path / "store")) == 1
+    winner = [r[1] for r in results if r[0] == "ok"][0]
+    assert hashlib.sha256(store.get("acme", winner["sha256"])).hexdigest() == winner["sha256"]
+    rows = Database(dsn).query("SELECT COALESCE(SUM(size),0) AS used FROM artifacts WHERE tenant_id='acme'")
+    assert rows[0]["used"] == 600
+
+    # same content concurrently, quota fits one more row: losers' cleanup must not delete the shared blob
+    results = race([b"z" * 400] * 4, quota=1000)
+    assert sorted(str(r[0]) for r in results) == ["429"] * 3 + ["ok"]
+    assert store.get("acme", hashlib.sha256(b"z" * 400).hexdigest()) == b"z" * 400
+    rows = Database(dsn).query("SELECT COALESCE(SUM(size),0) AS used FROM artifacts WHERE tenant_id='acme'")
+    assert rows[0]["used"] == 1000
+
+
+def test_newline_in_name_or_media_type_is_rejected(acl):
+    """fullmatch, not $: a trailing newline must not reach metadata or download headers."""
+    sub = acl.token("acme", ["submitter"])
+    for q in ({"name": "x.txt\n"}, {"name": "x.txt\r\n"}, {"name": "ok.txt", "media_type": "text/plain\n"},
+              {"name": "ok.txt", "media_type": "text/plain\r\nX-Injected: 1"}):
+        with pytest.raises(HTTPError) as e:
+            up(sub, b"x", **q)
+        assert e.value.status == 400, q
+    assert sub.get("/v1/artifacts")["artifacts"] == []  # nothing stored, so no download can carry it
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts._check_name("x.txt\n")
+    with pytest.raises(artifacts.ArtifactError):
+        artifacts._check_media("text/plain\n")
+
+
+def test_wrong_content_type_is_415_not_empty_artifact(acl):
+    sub = acl.token("acme", ["submitter"])
+    for ctype, data in (("text/plain", b"hello"), ("application/json", b"{}"), ("text/html", b"<b>x</b>")):
+        with pytest.raises(HTTPError) as e:
+            sub.request("POST", "/v1/artifacts?name=x.bin", raw=data, headers={"Content-Type": ctype})
+        assert e.value.status == 415 and e.value.code == "unsupported_media_type", ctype
+    with pytest.raises(HTTPError) as e:  # node route too (415 before lease fencing)
+        sub.request("POST", "/v1/tasks/t1/artifacts?lease_epoch=1&name=x.bin", raw=b"hello",
+                    headers={"Content-Type": "text/plain"})
+    assert e.value.status == 415
+    with pytest.raises(HTTPError) as e:  # authentication still comes first
+        Client(acl.urls).request("POST", "/v1/artifacts?name=x.bin", raw=b"hello",
+                                 headers={"Content-Type": "text/plain"})
+    assert e.value.status == 401
+    assert sub.get("/v1/artifacts")["artifacts"] == []
+    ok = up(sub, b"", name="empty.bin")  # a genuinely empty octet-stream upload is still allowed
+    assert ok["size"] == 0

@@ -19,6 +19,9 @@ MAX_BODY = 1024 * 1024
 # application/octet-stream bodies (artifact uploads, ADR-0029) are not JSON-parsed and get their own limit.
 MAX_RAW_BODY = int(os.environ.get("UAO_MAX_ARTIFACT_BYTES", str(8 * 1024 * 1024)))
 RAW_TYPE = "application/octet-stream"
+# Artifact upload routes (ADR-0029) take a raw body; a wrong Content-Type there must reach the handler
+# (which answers 415 after authentication), not be JSON-parsed into a 400 or an empty upload.
+RAW_UPLOAD_RE = re.compile(r"/v1/(?:artifacts|tasks/[^/]+/artifacts)")
 
 
 class HTTPError(Exception):
@@ -33,6 +36,7 @@ class Request:
         self.method, self.path, self.query, self.headers = method, path, query, headers
         self.body, self.params, self.peer_cert = body, params, peer_cert
         self.raw: bytes = b""
+        self.content_type: str = ""
 
     def q(self, name: str, default: str | None = None) -> str | None:
         v = self.query.get(name)
@@ -102,12 +106,14 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
             try:
                 u = urlsplit(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
-                is_raw = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == RAW_TYPE
-                if length < 0 or length > (MAX_RAW_BODY if is_raw else MAX_BODY):
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                is_raw = ctype == RAW_TYPE
+                is_raw_upload = method == "POST" and RAW_UPLOAD_RE.fullmatch(u.path) is not None
+                if length < 0 or length > (MAX_RAW_BODY if (is_raw or is_raw_upload) else MAX_BODY):
                     raise HTTPError(413, "payload_too_large")
                 raw = self.rfile.read(length) if length else b""
                 body = None
-                if raw and not is_raw:
+                if raw and not is_raw and not is_raw_upload:
                     try:
                         body = json.loads(raw)
                     except ValueError:
@@ -123,6 +129,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                     peer = None
                 req = Request(method, u.path, parse_qs(u.query), {k.lower(): v for k, v in self.headers.items()},
                               body, params, peer)
+                req.content_type = ctype
                 if is_raw:
                     req.raw = raw
                 out = fn(req)

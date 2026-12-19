@@ -23,7 +23,7 @@ from .. import __version__
 from . import artifacts, audit, knowledge
 from .auth import AuthError, Principal, authenticate, create_api_token, new_token_id, require, scope_tenant
 from .db import ConflictError, Database, DatabaseUnavailable, loads
-from .http import HTTPError, Raw, Request, Router, make_server, serve_in_thread
+from .http import HTTPError, RAW_TYPE, Raw, Request, Router, make_server, serve_in_thread
 from .migrations import migrate
 from .outbox import Relay, create_subscription, replay_dead_letter
 from .partitions import FencedError
@@ -238,15 +238,8 @@ class ControlPlane:
         r("GET", "/v1/dlq", lambda q: svc.dlq(P(q), q.q("status", "OPEN")))
 
         # artifacts (UAO-X04-001, ADR-0029): raw application/octet-stream uploads, attachment-only downloads
-        quota = self.cfg.artifact_tenant_quota_bytes
-        r("POST", "/v1/artifacts", lambda q: (201, artifacts.upload(
-            self.db, self.artifacts, P(q), q.raw, name=q.q("name", ""), media_type=q.q("media_type"),
-            workflow_id=q.q("workflow_id"), tenant_id=q.q("tenant_id"), expected_sha=q.headers.get("x-uao-sha256"),
-            quota=quota)))
-        r("POST", "/v1/tasks/{task_id}/artifacts", lambda q: (201, artifacts.upload_for_task(
-            self.db, svc, self.artifacts, P(q), q.params["task_id"], int(q.q("lease_epoch", "-1")), q.raw,
-            name=q.q("name", ""), media_type=q.q("media_type"), expected_sha=q.headers.get("x-uao-sha256"),
-            quota=quota)))
+        r("POST", "/v1/artifacts", self._upload_artifact)
+        r("POST", "/v1/tasks/{task_id}/artifacts", self._upload_task_artifact)
         r("GET", "/v1/artifacts", lambda q: artifacts.list_artifacts(
             self.db, P(q), workflow_id=q.q("workflow_id"), task_id=q.q("task_id"), tenant_id=q.q("tenant_id"),
             limit=int(q.q("limit", "100"))))
@@ -282,6 +275,25 @@ class ControlPlane:
         audit.record(self.db, actor=p.id, action="token.create", tenant_id=tenant, target=tid,
                      detail={"roles": roles, "principal": b.get("principal")})
         return 201, {"token": tok, "token_id": tid}
+
+    def _require_raw_upload(self, q: Request) -> Principal:
+        p = self.principal(q)  # authenticate first: 401 before 415
+        if q.content_type != RAW_TYPE:
+            raise HTTPError(415, "unsupported_media_type",
+                            "artifact uploads require Content-Type: application/octet-stream")
+        return p
+
+    def _upload_artifact(self, q: Request) -> tuple[int, dict]:
+        return 201, artifacts.upload(
+            self.db, self.artifacts, self._require_raw_upload(q), q.raw, name=q.q("name", ""),
+            media_type=q.q("media_type"), workflow_id=q.q("workflow_id"), tenant_id=q.q("tenant_id"),
+            expected_sha=q.headers.get("x-uao-sha256"), quota=self.cfg.artifact_tenant_quota_bytes)
+
+    def _upload_task_artifact(self, q: Request) -> tuple[int, dict]:
+        return 201, artifacts.upload_for_task(
+            self.db, self.svc, self.artifacts, self._require_raw_upload(q), q.params["task_id"],
+            int(q.q("lease_epoch", "-1")), q.raw, name=q.q("name", ""), media_type=q.q("media_type"),
+            expected_sha=q.headers.get("x-uao-sha256"), quota=self.cfg.artifact_tenant_quota_bytes)
 
     def _artifact_content(self, q: Request) -> Raw:
         data, headers = artifacts.content(self.db, self.artifacts, self.principal(q), q.params["artifact_id"])
