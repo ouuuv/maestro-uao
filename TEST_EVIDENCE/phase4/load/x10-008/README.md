@@ -88,8 +88,13 @@ bench also exits nonzero when a kill step ends with
 `waited_for_running: false` or `orphaned_tasks: 0`, so load-benchmark fails
 loudly instead of reporting green. Local check at CI parameters (SQLite,
 10 wf/s, 8 s, `--work-s 0.05`, task-timeout 5): `waited_for_running: true`,
-`orphaned_tasks: 2`, `recovered_tasks: 2`, exit 0. The CI result on the fixed
-head is recorded below once it runs.
+`orphaned_tasks: 2`, `recovered_tasks: 2`, exit 0.
+
+CI result on the fixed head `1ba0b45`: load-benchmark run 50534530075
+succeeded on both backends (sqlite and postgresql). With the new exit gate,
+success proves `waited_for_running: true` and `orphaned_tasks >= 1` on both,
+since either failing now exits nonzero. Full checks 20/20 (pull_request run
+50534530074, CodeQL run 50534530077), including distributed-postgres.
 
 ## After the fix
 
