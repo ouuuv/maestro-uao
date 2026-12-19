@@ -6,6 +6,7 @@ whole history. Pruning must delete only acknowledged (sent=1) reports beyond
 the retention bound and never an unsent one.
 """
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -161,3 +162,61 @@ def test_disk_bounded_by_retention(tmp_path):
     c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
     assert len(rows(w)) == 100
     assert os.path.getsize(w.buf_path) <= size_before + 65536
+
+
+def test_large_prune_returns_all_freed_pages(tmp_path):
+    """PRAGMA incremental_vacuum must be stepped to completion (.fetchall()):
+    executing it without fetching frees only one page, leaving the rest on
+    the freelist and the file at its peak size (review 2026-12-19 §3.8)."""
+    w = make_worker(tmp_path, retention=10)
+    c = w._db()
+    payload = json.dumps({"output": {"result": "x" * 180}})
+    c.execute("BEGIN")
+    c.executemany("INSERT INTO reports(task_id,epoch,kind,payload,created_at,sent,outcome)"
+                  " VALUES (?,?, 'complete',?,?,1,'accepted')",
+                  [(f"t{i}", 1, payload, time.time()) for i in range(5000)])
+    c.execute("COMMIT")
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size_before = os.path.getsize(w.buf_path)
+    assert w._prune_sent(c) == 4990
+    assert c.execute("PRAGMA freelist_count").fetchone()[0] == 0
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
+    assert os.path.getsize(w.buf_path) < size_before // 4
+
+
+def _fail_deletes(w):
+    """Inject a prune failure: every DELETE on reports aborts."""
+    c = w._db()
+    c.execute("CREATE TRIGGER fail_prune BEFORE DELETE ON reports"
+              " BEGIN SELECT RAISE(ABORT, 'injected prune failure'); END")
+    c.close()
+
+
+def test_prune_failure_is_non_fatal_at_startup_and_forward(tmp_path, caplog):
+    """A failing prune must not block worker startup nor kill forwarding:
+    it is logged as a warning and retried on a later pass."""
+    w = make_worker(tmp_path, retention=2)
+    seed(w, sent=6, unsent=1)
+    _fail_deletes(w)
+
+    with caplog.at_level(logging.WARNING, logger="uao.worker"):
+        w2 = make_worker(tmp_path, retention=2)  # startup prune fails; worker still starts
+    assert any("prune" in r.message for r in caplog.records)
+    assert len(rows(w2)) == 7  # nothing deleted, nothing lost
+
+    class OkClient:
+        def post(self, path, body=None, **kw):
+            return {}
+    w2.client = OkClient()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="uao.worker"):
+        w2._forward_once()  # forward succeeds; its prune fails non-fatally
+        w2._forward_once()  # forward loop would keep running
+    assert any("prune" in r.message for r in caplog.records)
+    assert ("pending-0", 1, "accepted") in rows(w2)
+
+    # once the fault clears, the next prune enforces the bound again
+    c = w2._db(); c.execute("DROP TRIGGER fail_prune"); c.close()
+    w2._buffer("later-task", 1, "complete", {"output": 3})
+    w2._forward_once()
+    assert [r[0] for r in rows(w2)] == ["pending-0", "later-task"]

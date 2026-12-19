@@ -88,7 +88,9 @@ class Worker:
     # ------------------------------------------------------------ identity & buffer
     def _db(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.buf_path, timeout=30, isolation_level=None)
-        # effective only for a fresh database file; lets pruning return pages to the OS
+        # effective only for a fresh database file: pruning can then return freed
+        # pages to the OS via incremental_vacuum. A legacy file (auto_vacuum=NONE)
+        # keeps freed pages on the freelist for reuse until an operator VACUUM.
         c.execute("PRAGMA auto_vacuum=INCREMENTAL")
         c.execute("PRAGMA journal_mode=WAL")
         return c
@@ -111,19 +113,34 @@ class Worker:
         result or break dedup/resume: exactly-once effect rests on the CP lease
         epoch, not on the local copy. One DELETE statement is atomic — a crash
         mid-prune rolls back or commits whole, never a partial unsafe state.
+
+        Pruning is housekeeping, never fatal: a failure is logged and retried
+        on the next pass, so it cannot block worker startup (_init_buffer) or
+        kill the forward loop.
         """
         keep = self.cfg.buffer_retention
         if keep < 0:
             return 0
-        cur = c.execute(
-            "DELETE FROM reports WHERE sent=1 AND id NOT IN"
-            " (SELECT id FROM reports WHERE sent=1 ORDER BY id DESC LIMIT ?)", (keep,))
+        try:
+            cur = c.execute(
+                "DELETE FROM reports WHERE sent=1 AND id NOT IN"
+                " (SELECT id FROM reports WHERE sent=1 ORDER BY id DESC LIMIT ?)", (keep,))
+        except Exception:
+            log.warning("buffer prune failed; will retry on a later pass", exc_info=True)
+            return 0
         n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         if n:
             stats = getattr(self, "stats", None)  # _init_buffer prunes before stats exist
             if stats is not None:
                 stats["reports_pruned"] = stats.get("reports_pruned", 0) + n
-            c.execute("PRAGMA incremental_vacuum")  # gradual page return; freed pages are reused regardless
+            try:
+                # .fetchall() steps the pragma to completion; a bare execute()
+                # frees only one page and leaves the statement (and its lock) open
+                c.execute("PRAGMA incremental_vacuum").fetchall()
+            except Exception:
+                # rows are already deleted; freed pages stay on the freelist
+                # for reuse, so this only delays returning them to the OS
+                log.warning("incremental_vacuum after buffer prune failed", exc_info=True)
         return n
 
     def _identity(self) -> tuple[str, str]:

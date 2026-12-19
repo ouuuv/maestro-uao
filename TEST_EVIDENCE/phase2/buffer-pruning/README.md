@@ -18,8 +18,34 @@ none, negative = unbounded opt-out) prunes acknowledged (`sent=1`) reports
 beyond the newest N in one atomic DELETE, at startup and after any forward
 pass that sent something. Unsent reports are never pruned. Index
 `idx_reports_sent_id(sent, id)` created IF NOT EXISTS (legacy migration).
-Freed pages are reused, so steady-state file size is bounded by
-retention + pending peak; shrinking a legacy oversized file needs a one-time
-operator VACUUM. Tests: tests/distributed/test_buffer_pruning.py (7 tests:
-retention bound, unsent survival, index use, legacy migration, forward +
-restart resume, rollback atomicity, bounded disk across cycles).
+Pruning is non-fatal: a failure is logged (`log.warning`) and retried on a
+later pass, so it cannot block worker startup or kill the forward loop.
+
+Correction (review 2026-12-19 §3.8): the first version of this fix claimed
+"gradual incremental_vacuum" returned pages to the OS. That was wrong — a
+bare `execute("PRAGMA incremental_vacuum")` steps once and frees a single
+page (measured locally before the correction at 50,000 reports: freelist
+3,228 pages, file 13,533,184 bytes after pruning to 1,000). The pragma is
+now stepped to completion with `.fetchall()`.
+
+After (measured locally 2026-12-19, Python 3.12.3 / SQLite 3.45.1, same
+synthetic ~180 B payload, retention 1000, one pending report, file size
+after `wal_checkpoint(TRUNCATE)`; two runs, sizes identical):
+
+| sent reports seeded | bytes before prune | pruned | kept (sent) | freelist_count | bytes after prune | pending COUNT (min of 50) | plan |
+|---|---|---|---|---|---|---|---|
+| 1,000 | 290,816 | 0 | 1,000 | 0 | 290,816 | 0.004 ms | SEARCH … COVERING INDEX idx_reports_sent_id |
+| 10,000 | 2,715,648 | 9,000 | 1,000 | 0 | 294,912 | 0.004 ms | SEARCH … COVERING INDEX idx_reports_sent_id |
+| 50,000 | 13,537,280 | 49,000 | 1,000 | 0 | 294,912 | 0.004–0.006 ms | SEARCH … COVERING INDEX idx_reports_sent_id |
+
+Page return applies to fresh buffer.db files (`auto_vacuum=INCREMENTAL` is
+only effective at creation). A legacy file keeps freed pages on the
+freelist for reuse — steady-state size is still bounded by
+retention + pending peak — and shrinking it to the new bound needs a
+one-time operator VACUUM.
+
+Tests: tests/distributed/test_buffer_pruning.py (9 tests: retention bound,
+unsent survival, index use, legacy migration, forward + restart resume,
+rollback atomicity, bounded disk across cycles, freelist_count == 0 after a
+large prune, injected prune failure non-fatal at startup and in forwarding).
+The last two fail on the pre-correction code.
