@@ -104,8 +104,49 @@ def redact(text: str) -> str:
 
 PROTOCOLS: dict[str, type[Connector]] = {}
 
+_PROTOCOL_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
-def register_protocol(cls: type[Connector]) -> type[Connector]:
-    for p in cls.protocols:
+
+def register_protocol(cls: type[Connector], *, replace: bool = False) -> type[Connector]:
+    """Register ``cls`` as the connector class serving ``cls.protocols``.
+
+    Registration is fail-closed and atomic: the class must be a concrete
+    :class:`Connector` subclass declaring valid, unique protocol names, and
+    a name already served by a *different* class is a conflict -- never a
+    silent overwrite. The pool hands the registered class each capability's
+    manifest, factory and :class:`SecretResolver`, so replacing a protocol
+    (e.g. ``python`` or ``http-json``) would hijack execution and credential
+    resolution for every capability using it. Trusted host code that really
+    intends to substitute a connector must say so explicitly with
+    ``replace=True``; re-registering the same class is idempotent. On any
+    refusal nothing is registered.
+    """
+    def invalid(msg: str) -> UAOError:
+        return UAOError(ErrorCategory.INVALID_INPUT, msg,
+                        code="protocol_invalid", retryable=False)
+
+    if not (isinstance(cls, type) and issubclass(cls, Connector)):
+        raise invalid(f"{getattr(cls, '__name__', cls)!r} is not a Connector subclass")
+    if cls.__abstractmethods__:
+        raise invalid(f"{cls.__name__} does not implement "
+                      f"{', '.join(sorted(cls.__abstractmethods__))}")
+    protocols = cls.protocols
+    if not isinstance(protocols, tuple) or not protocols:
+        raise invalid(f"{cls.__name__}.protocols must be a non-empty tuple of names")
+    for p in protocols:
+        if not isinstance(p, str) or not _PROTOCOL_NAME.fullmatch(p):
+            raise invalid(f"invalid protocol name {p!r} on {cls.__name__}")
+    if len(set(protocols)) != len(protocols):
+        raise invalid(f"{cls.__name__}.protocols contains duplicates")
+    if not replace:
+        for p in protocols:
+            existing = PROTOCOLS.get(p)
+            if existing is not None and existing is not cls:
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               f"protocol {p!r} is already served by {existing.__name__}; "
+                               "refusing silent replacement (pass replace=True only from "
+                               "trusted host code)",
+                               code="protocol_conflict", retryable=False)
+    for p in protocols:
         PROTOCOLS[p] = cls
     return cls
