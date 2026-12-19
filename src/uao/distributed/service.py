@@ -74,18 +74,27 @@ class Config:
     # Long-polling lease requests sleep until notified that tasks may have become claimable (ADR-0024) and
     # re-check at least this often as a safety net (e.g. a lost PostgreSQL notification).
     lease_recheck_s: float = 0.5
+    # Event-driven scheduler passes are coalesced to at most one per this interval
+    # (UAO-X10-006): a burst of submit/complete wakes becomes one light pass that
+    # advances every dirtied workflow, instead of one full pass per event. The
+    # added latency is bounded by this value (5 ms, vs the 250 ms tick it replaces).
+    scheduler_coalesce_s: float = 0.005
 
 
 def _wakes(fn: Callable[..., Any]) -> Callable[..., Any]:
     """After a successful call, wake long-polling lease requests: the call may have made tasks claimable.
 
-    Also wakes the scheduler loop: the call may have dirtied a workflow (dependency
-    promotion, workflow finish) that only ``scheduler_pass`` can advance."""
+    Also wakes the local scheduler loop: the call may have dirtied a workflow
+    (dependency promotion, workflow finish) that only ``scheduler_pass`` can
+    advance. Exactly one broadcast leaves this process: the ``uao_ready``
+    notification, whose listeners wake both their lease polls and their
+    scheduler. Broadcasting a second, scheduler-only notification here would
+    double the NOTIFY traffic for no extra information."""
     @functools.wraps(fn)
     def wrapper(self: "Service", *a: Any, **k: Any) -> Any:
         out = fn(self, *a, **k)
         self.notify_ready()
-        self.wake_scheduler()
+        self.wake_scheduler(broadcast=False)
         return out
     return wrapper
 
@@ -95,9 +104,12 @@ def _schedules(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     ``submit``/``complete`` only dirty a workflow; nothing is claimable until
     ``scheduler_pass`` promotes it, and that pass then calls ``notify_ready``.
-    Waking lease polls here would only buy empty claim queries. Without this
-    wake, promotion waits for the control-plane tick (UAO-X10-006: a fixed
-    ~tick of orchestration overhead per dependency hand-off)."""
+    Waking lease polls here would only buy empty claim queries, so the
+    cross-replica wake travels on the separate ``uao_sched`` channel (see
+    ``Service.scheduler_broadcast``), whose listeners wake only their
+    scheduler, never their lease polls. Without this wake, promotion waits
+    for the control-plane tick (UAO-X10-006: a fixed ~tick of orchestration
+    overhead per dependency hand-off)."""
     @functools.wraps(fn)
     def wrapper(self: "Service", *a: Any, **k: Any) -> Any:
         out = fn(self, *a, **k)
@@ -124,12 +136,17 @@ class Service:
         # Scheduler wakeup (UAO-X10-006): set by the control plane so a dirtied workflow is
         # advanced immediately instead of at the next tick. The tick remains the fallback
         # (retries, deadlines, lease recovery, a lost wakeup), so correctness never
-        # depends on this callback firing.
+        # depends on this callback firing. scheduler_broadcast is the cross-replica
+        # counterpart (PostgreSQL NOTIFY on the dedicated uao_sched channel): the
+        # partition owner may be another replica, and its listener wakes only its
+        # scheduler -- deliberately not its lease polls, unlike ready_broadcast.
         self.scheduler_wake: Callable[[], None] | None = None
+        self.scheduler_broadcast: Callable[[], None] | None = None
         self.leases = PartitionLeases(db, member_id, ttl=self.cfg.partition_ttl, address=address, version=version)
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
-                                          "reconciliations": 0, "scheduler_passes": 0, "fenced_rejections": 0,
+                                          "reconciliations": 0, "scheduler_passes": 0, "scheduler_light_passes": 0,
+                                          "fenced_rejections": 0,
                                           "backpressure_rejections": 0, "budget_rejections": 0}
 
     # ------------------------------------------------------------------ helpers
@@ -545,13 +562,24 @@ class Service:
             except Exception:  # best effort: other replicas still re-check every lease_recheck_s
                 self.metrics["ready_broadcast_errors"] = self.metrics.get("ready_broadcast_errors", 0) + 1
 
-    def wake_scheduler(self) -> None:
-        """Ask the control plane to run ``scheduler_pass`` now (best effort; tick is the fallback)."""
+    def wake_scheduler(self, *, broadcast: bool = True) -> None:
+        """Ask the control plane to run ``scheduler_pass`` now (best effort; tick is the fallback).
+
+        ``broadcast`` additionally notifies other replicas on the scheduler-only
+        channel, for when the dirtied workflow's partition owner is elsewhere.
+        Callers that already broadcast readiness (``_wakes``) pass False: that
+        notification wakes remote schedulers too, so a second one is waste."""
         if self.scheduler_wake is not None:
             try:
                 self.scheduler_wake()
             except Exception:  # a lost wakeup only costs one tick of latency
                 self.metrics["scheduler_wake_errors"] = self.metrics.get("scheduler_wake_errors", 0) + 1
+        if broadcast and self.scheduler_broadcast is not None:
+            try:
+                self.scheduler_broadcast()
+            except Exception:  # best effort: the owner's tick is the fallback
+                self.metrics["scheduler_broadcast_errors"] = \
+                    self.metrics.get("scheduler_broadcast_errors", 0) + 1
 
     def wait_ready(self, seen: int, timeout: float) -> int:
         """Block until notify_ready() is called after `seen` was read, or `timeout` elapses."""
@@ -865,37 +893,97 @@ class Service:
         return {"task_id": task_id, "status": new}
 
     # ------------------------------------------------------------------ scheduler (partition owner only)
-    def scheduler_pass(self, *, batch: int = 200) -> dict:
+    def scheduler_pass(self, *, batch: int = 200, light: bool = False) -> dict:
+        """Advance dirtied workflows on held partitions.
+
+        ``light`` is the event-driven pass (UAO-X10-006): one query across all
+        held partitions for dirtied/due workflows, and nothing else. Lease
+        recovery, node expiry and partition hooks are time-based sweeps, not
+        event responses, so they stay on the tick-cadence full pass -- running
+        them per submit/complete was the CPU cost of the wakeup (per-partition
+        recovery + workflow queries on every event, on PostgreSQL too). Native
+        executors still run in a light pass when a workflow advanced, since
+        promotion is what makes their tasks READY. Correctness never depends
+        on the light pass: the full tick pass redoes everything it skips.
+        """
         self.metrics["scheduler_passes"] += 1
-        stats = {"workflows": 0, "recovered": 0, "fenced": 0}
-        for part in list(self.leases.held):
-            try:
-                stats["recovered"] += self._recover_leases(part)
-                now = time.time()
-                wids = [r["workflow_id"] for r in self.db.query(
-                    "SELECT workflow_id FROM workflows WHERE part=? AND status IN ('RUNNING','COMPENSATING')"
-                    " AND (dirty=1 OR (next_check>0 AND next_check<=?)) ORDER BY priority DESC, updated_at LIMIT ?",
-                    (part, now, batch))]
-                for wid in wids:
-                    self._advance(part, wid)
-                    stats["workflows"] += 1
-                if self.native_executors:
-                    self._run_native(part)
-                for hook in self.part_hooks:
-                    hook(part)
-            except FencedError:
-                stats["fenced"] += 1
-                self.metrics["fenced_rejections"] += 1
-        if 0 in self.leases.held:
-            try:
-                self._expire_nodes()
-            except FencedError:
-                self.metrics["fenced_rejections"] += 1
-        if stats["workflows"] or stats["recovered"]:
-            self.notify_ready()  # dependencies satisfied, retries due or leases requeued (ADR-0024)
+        if light:
+            self.metrics["scheduler_light_passes"] += 1
+        stats = {"workflows": 0, "recovered": 0, "fenced": 0, "light": int(light)}
+        held = list(self.leases.held)
+        if not held:
+            return stats
+        claimable = False  # a task may have become claimable: lease polls are worth waking
+        again = False  # dirty work remains that only another pass can advance (saga, native, batch)
+        if light:
+            marks = ",".join("?" * len(held))
+            rows = self.db.query(
+                "SELECT workflow_id, part FROM workflows WHERE part IN (" + marks + ")"
+                " AND status IN ('RUNNING','COMPENSATING')"
+                " AND (dirty=1 OR (next_check>0 AND next_check<=?)) ORDER BY priority DESC, updated_at LIMIT ?",
+                (*held, time.time(), batch))
+            advanced_parts: set[int] = set()
+            for r in rows:
+                try:
+                    changed, more = self._advance(r["part"], r["workflow_id"])
+                except FencedError:
+                    stats["fenced"] += 1
+                    self.metrics["fenced_rejections"] += 1
+                    continue
+                stats["workflows"] += 1
+                advanced_parts.add(r["part"])
+                claimable = claimable or changed
+                again = again or more
+            again = again or len(rows) >= batch
+            if self.native_executors and advanced_parts:
+                for part in sorted(advanced_parts):
+                    try:
+                        again = bool(self._run_native(part)) or again
+                    except FencedError:
+                        stats["fenced"] += 1
+                        self.metrics["fenced_rejections"] += 1
+        else:
+            for part in held:
+                try:
+                    stats["recovered"] += self._recover_leases(part)
+                    now = time.time()
+                    wids = [r["workflow_id"] for r in self.db.query(
+                        "SELECT workflow_id FROM workflows WHERE part=? AND status IN ('RUNNING','COMPENSATING')"
+                        " AND (dirty=1 OR (next_check>0 AND next_check<=?)) ORDER BY priority DESC, updated_at"
+                        " LIMIT ?",
+                        (part, now, batch))]
+                    for wid in wids:
+                        changed, more = self._advance(part, wid)
+                        stats["workflows"] += 1
+                        claimable = claimable or changed
+                        again = again or more
+                    again = again or len(wids) >= batch
+                    if self.native_executors:
+                        again = bool(self._run_native(part)) or again
+                    for hook in self.part_hooks:
+                        hook(part)
+                except FencedError:
+                    stats["fenced"] += 1
+                    self.metrics["fenced_rejections"] += 1
+            if 0 in self.leases.held:
+                try:
+                    self._expire_nodes()
+                except FencedError:
+                    self.metrics["fenced_rejections"] += 1
+        if claimable or stats["recovered"]:
+            # dependencies satisfied, retries due or leases requeued (ADR-0024). A pass that
+            # only finished workflows wakes nobody: no task became claimable, and waking
+            # every lease poll (plus a broadcast) for it is pure empty claim queries.
+            self.notify_ready()
+        if again:
+            # e.g. saga compensation tasks were just created PENDING with dirty=1: advance
+            # them now instead of at the next tick. Local only; this replica owns the work.
+            self.wake_scheduler(broadcast=False)
         return stats
 
-    def _run_native(self, part: int, batch: int = 50) -> None:
+    def _run_native(self, part: int, batch: int = 50) -> int:
+        """Run READY native tasks on one partition; return how many executed (each dirties its workflow)."""
+        ran = 0
         rows = self.db.query(
             "SELECT t.task_id, p.executor FROM tasks t JOIN task_policies p ON p.task_id=t.task_id"
             " JOIN workflows w ON w.workflow_id=t.workflow_id WHERE t.part=? AND t.status='READY'"
@@ -912,10 +1000,12 @@ class Service:
                 if t is None or t["status"] != "READY":
                     continue
                 c.execute("UPDATE tasks SET attempts=attempts+1 WHERE task_id=?", (t["task_id"],))
+                ran += 1
                 try:
                     fn(c, self, t)
                 except ApiError as e:
                     self.native_finish(c, t, "FAILED", error=f"{e.code}: {e.message}")
+        return ran
 
     def native_finish(self, c: Cursor, t: dict, status: str, *, output: Any = None, error: str | None = None,
                       reason: str | None = None) -> None:
@@ -990,13 +1080,16 @@ class Service:
         self.metrics["recovered_leases"] += n
         return n
 
-    def _advance(self, part: int, wid: str) -> None:
+    def _advance(self, part: int, wid: str) -> tuple[bool, bool]:
+        """Advance one workflow. Returns (changed, again): ``changed`` = a task
+        transitioned, so something may have become claimable; ``again`` = the
+        workflow was left dirty for a follow-up pass (saga compensation)."""
         now = time.time()
         with self.db.tx(lock=True) as c:
             self.leases.fence(c, part, kind="workflow.advance", ref=wid)
             w = c.execute("SELECT * FROM workflows WHERE workflow_id=?" + self.fu, (wid,)).one()
             if w is None or w["status"] not in WF_ACTIVE:
-                return
+                return False, False
             tasks = c.execute("SELECT * FROM tasks WHERE workflow_id=? ORDER BY created_at", (wid,)).all()
             by_name = {t["name"]: t for t in tasks}
             changed = False
@@ -1010,7 +1103,7 @@ class Service:
                           " WHERE workflow_id=?", (now, wid))
                 self._event(c, w["tenant_id"], part, "workflow.failed", wid, {"reason": "deadline exceeded"})
                 self._audit(c, self.member_id, "workflow.deadline", w["tenant_id"], wid)
-                return
+                return False, False
             for t in tasks:
                 st = t["status"]
                 if st == "PENDING" and (w["status"] == "RUNNING" or t["kind"] == "compensation"):
@@ -1048,8 +1141,9 @@ class Service:
                         next_check = t["retry_at"] if not next_check else min(next_check, t["retry_at"])
             tasks = c.execute("SELECT * FROM tasks WHERE workflow_id=? ORDER BY created_at", (wid,)).all()
             statuses = [t["status"] for t in tasks]
+            again = False
             if all(s in TERMINAL for s in statuses):
-                self._finish(c, part, w, tasks)
+                again = self._finish(c, part, w, tasks)
             else:
                 if w["deadline"]:
                     next_check = min(next_check, w["deadline"]) if next_check else w["deadline"]
@@ -1058,13 +1152,17 @@ class Service:
             if changed:
                 c.execute("INSERT INTO checkpoints(workflow_id, at, state) VALUES (?,?,?)",
                           (wid, now, dumps({t["name"]: t["status"] for t in tasks})))
+            return changed, again
 
     def _set(self, c: Cursor, t: dict, status: str, reason: str) -> None:
         c.execute("UPDATE tasks SET status=?, reason=?, updated_at=?, version=version+1 WHERE task_id=?",
                   (status, reason, time.time(), t["task_id"]))
         t["status"] = status
 
-    def _finish(self, c: Cursor, part: int, w: dict, tasks: list[dict]) -> None:
+    def _finish(self, c: Cursor, part: int, w: dict, tasks: list[dict]) -> bool:
+        """Finish a workflow, or start saga compensation. Returns True when
+        compensation tasks were created PENDING with dirty=1, so the caller
+        should run another pass immediately to promote them."""
         now = time.time()
         wid = w["workflow_id"]
         normal = [t for t in tasks if t["kind"] == "normal"]
@@ -1096,7 +1194,7 @@ class Service:
                 self._event(c, w["tenant_id"], part, "workflow.compensating", wid, {"failed": failed[0]["name"]})
                 self._audit(c, self.member_id, "workflow.compensate", w["tenant_id"], wid,
                             {"compensations": len(comp), "failed": failed[0]["name"]})
-                return
+                return True
         if w["status"] == "COMPENSATING":
             comp_ok = all(t["status"] == "SUCCEEDED" for t in tasks if t["kind"] == "compensation")
             status = "FAILED"
@@ -1111,6 +1209,7 @@ class Service:
                   " WHERE workflow_id=?", (status, reason, dumps(result), now, wid))
         self._event(c, w["tenant_id"], part, f"workflow.{status.lower()}", wid, {"reason": reason})
         self._audit(c, self.member_id, f"workflow.{status.lower()}", w["tenant_id"], wid, {"reason": reason})
+        return False
 
     # ------------------------------------------------------------------ introspection
     def cluster(self, p: Principal) -> dict:

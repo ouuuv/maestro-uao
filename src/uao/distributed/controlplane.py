@@ -53,9 +53,11 @@ class ControlPlane:
         self.tracer = Tracer(db, service=f"control-plane/{self.member_id}")
         self._stop = threading.Event()
         # Event-driven scheduler (UAO-X10-006): submit/complete wake the loop immediately;
-        # tick_s remains the fallback cadence for retries/deadlines/recovery.
+        # tick_s remains the fallback cadence for retries/deadlines/recovery. Cross-replica
+        # scheduler wakes use the dedicated uao_sched NOTIFY channel (wired in start()),
+        # never uao_ready, so they cannot wake other replicas' lease polls.
         self._sched_wake = threading.Event()
-        self.svc.scheduler_wake = self._wake_scheduler
+        self.svc.scheduler_wake = self._sched_wake.set
         self._threads: list[threading.Thread] = []
         self.loop_errors = 0
         self.db_available = True
@@ -74,22 +76,16 @@ class ControlPlane:
         self._threads.append(t)
         if self.db.dialect == "postgresql":
             # cross-replica readiness: a task made READY on the replica owning its partition wakes lease
-            # long-polls waiting on any replica (ADR-0024). SQLite is single-replica, local wakeups suffice.
+            # long-polls waiting on any replica (ADR-0024). Scheduler wakes (a workflow dirtied by
+            # submit/complete on a non-owner replica) travel on their own channel so they wake only
+            # the owner's scheduler, not every replica's lease polls. SQLite is single-replica,
+            # local wakeups suffice.
             self.svc.ready_broadcast = self._pg_notify_ready
+            self.svc.scheduler_broadcast = self._pg_notify_sched
             lt = threading.Thread(target=self._listen_loop, name="cp-listen", daemon=True)
             lt.start()
             self._threads.append(lt)
         return self
-
-    def _wake_scheduler(self) -> None:
-        self._sched_wake.set()
-        if self.svc.ready_broadcast is not None:
-            # the partition owner may be another replica: its LISTEN loop wakes its scheduler
-            try:
-                self.svc.ready_broadcast()
-            except Exception:  # best effort: the owner's tick is the fallback
-                self.svc.metrics["ready_broadcast_errors"] = \
-                    self.svc.metrics.get("ready_broadcast_errors", 0) + 1
 
     def stop(self) -> None:
         self._stop.set()
@@ -102,9 +98,15 @@ class ControlPlane:
         except Exception:
             pass  # best-effort on shutdown; leases expire by TTL anyway
 
-    def _pg_notify_ready(self) -> None:
+    def _pg_notify(self, channel: str) -> None:
         with self.db.tx(lock=False) as c:
-            c.execute("SELECT pg_notify('uao_ready', ?)", (self.member_id,))
+            c.execute("SELECT pg_notify(?, ?)", (channel, self.member_id))
+
+    def _pg_notify_ready(self) -> None:
+        self._pg_notify("uao_ready")
+
+    def _pg_notify_sched(self) -> None:
+        self._pg_notify("uao_sched")
 
     def _listen_loop(self) -> None:
         import psycopg
@@ -113,12 +115,23 @@ class ControlPlane:
                 with psycopg.connect(self.db.dsn, autocommit=True,
                                      connect_timeout=int(self.db.connect_timeout)) as conn:
                     conn.execute("LISTEN uao_ready")
+                    conn.execute("LISTEN uao_sched")
                     self.listening = True
                     while not self._stop.is_set():
                         for n in conn.notifies(timeout=1.0):
-                            if n.payload != self.member_id:
+                            if n.payload == self.member_id:
+                                continue  # our own broadcast; local wakeups already fired
+                            if n.channel == "uao_ready":
+                                # tasks may be claimable here; a workflow dirtied elsewhere
+                                # may also be ours to advance, so wake the scheduler too.
+                                # This is why _wakes needs no second, scheduler broadcast.
                                 self.svc.notify_ready(broadcast=False)
-                                self._sched_wake.set()  # a workflow dirtied elsewhere may be ours to advance
+                                self._sched_wake.set()
+                            elif n.channel == "uao_sched":
+                                # submit/complete elsewhere dirtied a workflow: wake only
+                                # the scheduler. Nothing is claimable until a pass promotes
+                                # it, so lease polls must not be woken (empty claim queries).
+                                self._sched_wake.set()
             except Exception:  # connection lost: waiters fall back to lease_recheck_s until reconnected
                 self.listen_errors += 1
             finally:
@@ -127,17 +140,25 @@ class ControlPlane:
 
     def _loop(self) -> None:
         last_lease = 0.0
+        last_full = 0.0  # monotonic start of the last full (tick-cadence) pass; 0 => first pass is full
         while not self._stop.is_set():
             # Clear before the pass: a wakeup landing during the pass stays set, so the
             # wait below returns at once and the next pass sees the newly dirtied workflow.
             self._sched_wake.clear()
+            start = time.monotonic()
+            # Heavy sweeps (lease recovery, node expiry, partition hooks, outbox relay)
+            # run at tick cadence; event-driven wakes between ticks run a light pass
+            # that only advances dirtied workflows (UAO-X10-006 CPU fix).
+            full = start - last_full >= self.tick_s
             try:
                 now = time.time()
                 if now - last_lease >= min(1.0, self.cfg.partition_ttl / 4):
                     self.svc.leases.tick()
                     last_lease = now
-                self.svc.scheduler_pass()
-                self.relay.pass_once()
+                self.svc.scheduler_pass(light=not full)
+                if full:
+                    self.relay.pass_once()
+                    last_full = start
                 self.tracer.flush()
                 self.db_available = True
             except DatabaseUnavailable:
@@ -151,7 +172,15 @@ class ControlPlane:
             except Exception:  # pragma: no cover - logged, loop continues
                 self.loop_errors += 1
                 log.exception("control loop error")
-            self._sched_wake.wait(self.tick_s)  # event-driven; tick is the fallback cadence
+            # Wait for a wake, but no longer than the next full pass is due.
+            timeout = self.tick_s if not last_full else max(0.0, self.tick_s - (time.monotonic() - last_full))
+            if self._sched_wake.wait(timeout) and not self._stop.is_set():
+                # Coalesce a burst: hold the next pass until scheduler_coalesce_s after
+                # this pass started, so wakes landing in the window are advanced by one
+                # light pass instead of one pass per event. Bounded added latency.
+                delay = self.cfg.scheduler_coalesce_s - (time.monotonic() - start)
+                if delay > 0:
+                    self._stop.wait(delay)
 
     # ------------------------------------------------------------ plumbing
     def _map_error(self, e: Exception) -> tuple[int, dict]:
