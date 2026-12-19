@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from uao import (Agent, ErrorCategory, ExecutionStatus, LifecycleState, Orchestrator, OrchestratorConfig,
+from uao import (Agent, ErrorCategory, ExecutionStatus, Orchestrator, OrchestratorConfig,
                  Query, RetryPolicy, TaskStatus, UAOError, VirtualAgent, WorkflowStatus, quick_manifest)
 from uao.core.store import SQLiteStore
 
