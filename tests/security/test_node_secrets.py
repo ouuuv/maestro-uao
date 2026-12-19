@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from uao.distributed.db import Database
-from uao.distributed.handlers import HandlerError, TaskContext
+from uao.distributed.handlers import HandlerError, TaskContext, _check_key_endpoint, model_chat
 from uao.distributed.harness import LocalCluster, fresh_database
 from uao.distributed.secret_provider import SecretError, SecretPolicyError, SecretProvider, scrub
 from uao.distributed.service import Config
@@ -253,7 +253,8 @@ def test_model_chat_sends_the_resolved_key_only_to_the_configured_provider(cl, t
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         monkeypatch.setenv("UAO_MODEL_ENDPOINTS", json.dumps({"primary": f"http://127.0.0.1:{srv.server_port}"}))
-        pol = _setup(tmp_path, {"llm": {"file": "llm.key", "tenants": ["acme"], "capabilities": ["model.chat"]}},
+        pol = _setup(tmp_path, {"llm": {"file": "llm.key", "tenants": ["acme"], "capabilities": ["model.chat"],
+                                        "providers": ["primary"]}},
                      {"llm.key": v})
         a = cl.token("acme", ["tenant_admin"])
         cl.worker("acme", ["model.chat"], secrets_policy=str(pol))
@@ -267,3 +268,177 @@ def test_model_chat_sends_the_resolved_key_only_to_the_configured_provider(cl, t
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---------------------------------------------------------------- scrub of non-JSON types (review fix a)
+class _Box:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return f"box({self.v})"
+
+
+def test_scrub_covers_bytes_sets_and_arbitrary_objects():
+    v = _value()
+    out, n = scrub({"b": f"pw={v}".encode(), "ba": bytearray(v.encode()), "s": {v, "ok"},
+                    "f": frozenset([v]), "o": _Box(v), v.encode(): 1, (v,): 2,
+                    "nested": [{"deep": {v}}], "plain": [1, "x", None, True]}, {v})
+    blob = json.dumps(out, allow_nan=False)  # strict JSON: no default=str anywhere downstream
+    assert v not in blob and n == 8
+    assert out["b"] == "pw=[REDACTED]" and out["s"] == ["[REDACTED]", "ok"] and out["f"] == ["[REDACTED]"]
+    assert out["o"] == "box([REDACTED])" and out["plain"] == [1, "x", None, True]
+    # normalization also applies with nothing revealed, so ordinary non-JSON output stays bufferable
+    out, n = scrub({"b": b"hi", "s": {2, 1}, "o": _Box("z"), "nan": float("nan")}, set())
+    assert out == {"b": "hi", "s": [1, 2], "o": "box(z)", "nan": None} and n == 0
+    cyc = []
+    cyc.append(cyc)
+    out, _ = scrub({"c": cyc}, {v})
+    assert out == {"c": ["[circular omitted]"]} and v not in json.dumps(out)
+
+
+def _leaky_types(ctx):
+    v = ctx.secret("db_ref")
+    ctx.save_checkpoint({"raw": v.encode(), "s": {v}})
+    return {"b": f"pw={v}".encode(), "s": {v, "ok"}, "f": frozenset([v]), "o": _Box(v), "plain": [1, "x"]}
+
+
+def test_secret_in_bytes_set_or_object_never_reaches_buffer_checkpoint_or_outbox(cl, tmp_path):
+    v = _value()
+    pol = _setup(tmp_path, {"db": {"file": "db.txt", **GRANT}}, {"db.txt": v})
+    a = cl.token("acme", ["tenant_admin"])
+    w = cl.worker("acme", ["use_secret", "plain_types"],
+                  handlers={"use_secret": _leaky_types,
+                            "plain_types": lambda ctx: {"b": b"hi", "s": {2, 1}}},
+                  secrets_policy=str(pol))
+    wid = a.post("/v1/workflows", {"name": "types", "tasks": [
+        {"name": "t", "capability": "use_secret", "input": {"db_ref": "secretref:db"}},
+        {"name": "p", "capability": "plain_types", "input": {}}]})["workflow_id"]
+    wf = cl.wait_workflow(a, wid)
+    assert wf["status"] == "SUCCEEDED"
+    outs = {t["name"]: t["output"] for t in wf["tasks"]}
+    assert outs["t"] == {"b": "pw=[REDACTED]", "s": ["[REDACTED]", "ok"], "f": ["[REDACTED]"],
+                         "o": "box([REDACTED])", "plain": [1, "x"]}
+    assert outs["p"] == {"b": "hi", "s": [1, 2]}  # the normal non-JSON path still works
+    db = Database(cl.dsn)
+    for table in ("tasks", "attempts", "effects", "outbox", "dead_letters", "audit"):
+        assert v not in json.dumps([dict(r) for r in db.query(f"SELECT * FROM {table}")], default=str), table
+    assert v not in _all_rows(cl.dsn)
+    c = sqlite3.connect(w.buf_path)
+    payloads = [r[0] for r in c.execute("SELECT payload FROM reports").fetchall()]
+    c.close()
+    assert payloads and all(v not in p for p in payloads)
+
+
+# ---------------------------------------------------------------- provider binding / transport (review fix b)
+def test_provider_binding_is_enforced_by_the_grant(tmp_path):
+    v = _value()
+    pol = _setup(tmp_path, {"llm": {"file": "llm.key", "tenants": ["acme"], "capabilities": ["model.chat"],
+                                    "providers": ["primary"]},
+                            "db": {"file": "db.txt", **GRANT}},
+                 {"llm.key": v, "db.txt": v})
+    prov = SecretProvider(str(pol))
+    kw = {"tenant_id": "acme", "capability": "model.chat"}
+    assert prov.resolve("secretref:llm", provider="primary", **kw) == v
+    for provider in ("other", None):  # wrong provider, or no provider context at all
+        with pytest.raises(SecretError) as e:
+            prov.resolve("secretref:llm", provider=provider, **kw)
+        assert e.value.reason == "provider_denied" and v not in str(e.value)
+    with pytest.raises(SecretError) as e:  # an unbound key is never sent to any provider
+        prov.resolve("secretref:db", tenant_id="acme", capability="use_secret", provider="primary")
+    assert e.value.reason == "provider_denied"
+    for spec in ({"file": "x", "tenants": ["a"], "capabilities": ["c"], "providers": ["*"]},
+                 {"file": "x", "tenants": ["a"], "capabilities": ["c"], "providers": []}):
+        with pytest.raises(SecretPolicyError):
+            SecretProvider(str(_setup(tmp_path, {"s": spec})))
+
+
+def test_key_endpoint_scheme_rules():
+    for url in ("https://api.example.com/v1", "http://127.0.0.1:11434", "http://[::1]:11434",
+                "http://localhost:11434"):
+        _check_key_endpoint("primary", url)  # accepted: https anywhere, http only on loopback
+    for url in ("http://api.example.com/v1", "http://203.0.113.10/v1", "ftp://127.0.0.1/",
+                "https://user:pass@api.example.com/", "https:///no-host"):
+        with pytest.raises(HandlerError, match="https|credentials"):
+            _check_key_endpoint("primary", url)
+
+
+def _recording_server(seen, redirect_to=None):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(self.headers.get("Authorization"))
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if redirect_to:
+                self.send_response(302)
+                self.send_header("Location", redirect_to)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)  # test-only, stopped by the caller
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_model_chat_refuses_other_provider_plain_http_and_redirect(tmp_path, monkeypatch):
+    v = _value()
+    seen_a, seen_b = [], []
+    srv_b = _recording_server(seen_b)  # the "other origin" a redirect would leak the key to
+    srv_a = _recording_server(seen_a, redirect_to=f"http://127.0.0.1:{srv_b.server_port}/chat/completions")
+    try:
+        base = f"http://127.0.0.1:{srv_a.server_port}"
+        pol = _setup(tmp_path, {"llm": {"file": "llm.key", "tenants": ["acme"], "capabilities": ["model.chat"],
+                                        "providers": ["primary"]},
+                                "free": {"file": "free.key", "tenants": ["acme"],
+                                         "capabilities": ["model.chat"]}},
+                     {"llm.key": v, "free.key": v})
+        prov = SecretProvider(str(pol))
+
+        def ctx(provider, ref="secretref:llm"):
+            task = {"task_id": "t", "tenant_id": "acme", "capability": "model.chat", "idempotency_key": "k",
+                    "input": {"provider": provider, "api_key_ref": ref, "messages": []}}
+            return TaskContext(task, secret_provider=prov)
+
+        monkeypatch.setenv("UAO_MODEL_ENDPOINTS", json.dumps({"primary": base, "other": base}))
+        c = ctx("other")  # task tries to redirect the primary-bound key to another configured provider
+        with pytest.raises(HandlerError, match="provider_denied"):
+            model_chat(c)
+        assert seen_a == [] and c.revealed == set()
+        c = ctx("primary", ref="secretref:free")  # unbound key: refused before any request
+        with pytest.raises(HandlerError, match="provider_denied"):
+            model_chat(c)
+        assert seen_a == [] and c.revealed == set()
+        monkeypatch.setenv("UAO_MODEL_ENDPOINTS", json.dumps({"primary": "http://203.0.113.10:9"}))
+        c = ctx("primary")  # plain http off-loopback: refused before the key is even resolved
+        with pytest.raises(HandlerError, match="https"):
+            model_chat(c)
+        assert c.revealed == set()
+        monkeypatch.setenv("UAO_MODEL_ENDPOINTS", json.dumps({"primary": base}))
+        with pytest.raises(HandlerError, match="HTTP 302"):  # redirect refused, key not forwarded
+            model_chat(ctx("primary"))
+        assert seen_a == [f"Bearer {v}"] and seen_b == []
+    finally:
+        for srv in (srv_a, srv_b):
+            srv.shutdown()
+            srv.server_close()
+
+
+# ---------------------------------------------------------------- non-UTF-8 secret file (review fix c)
+def test_non_utf8_secret_file_is_refused_with_a_stable_reason(tmp_path):
+    pol = _setup(tmp_path, {"db": {"file": "db.txt", **GRANT}}, {"db.txt": "placeholder"})
+    (pol.parent / "db.txt").write_bytes(b"\xff\xfe\x00binary")
+    os.chmod(pol.parent / "db.txt", 0o600)
+    prov = SecretProvider(str(pol))
+    with pytest.raises(SecretError) as e:
+        prov.resolve("secretref:db", tenant_id="acme", capability="use_secret")
+    assert e.value.reason == "unsafe_secret" and "UTF-8" in str(e.value)
+    assert "binary" not in str(e.value) and prov.stats["denied"] == 1

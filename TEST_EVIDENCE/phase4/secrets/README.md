@@ -1,6 +1,6 @@
 # UAO-X09-006: مزود أسرار العقدة — أدلة الاختبار
 
-- **ADR:** [ADR-0028](../../../ARCHITECTURE_DECISIONS/ADR-0028-node-secret-provider.md) — **المتطلب:** B-11-NODE-SECRETS
+- **ADR:** [ADR-0028](../../../ARCHITECTURE_DECISIONS/ADR-0028-node-secret-provider.md) — **المتطلب:** B-11-NODE-SECRETS — **الحالة: PARTIAL** حتى ينجح CI على رأس الـPR الجديد بعد إصلاحات المراجعة أدناه؛ لا يُدّعى VERIFIED بدليل على SHA قديم.
 - **الأساس:** `main` عند `8d191e80b35002badacbca3d8756e1d5f7302672` + تغييرات هذا الـPR.
 - **البيئة:** مضيف واحد (sandbox)، 2 vCPU، 7.8GB RAM، Linux 6.1، Python 3.14.8، مستخدم غير مميز `uao_ws2`. **مضيف واحد؛ العامل والمستوى التحكمي في نفس العملية (LocalCluster) للاختبارات الطرفية.**
 - **إعادة الإنتاج:** `python -m pytest -v -p no:cacheprovider tests/security/test_node_secrets.py`
@@ -8,6 +8,8 @@
 ## النتائج
 
 `pytest-node-secrets-py314-sqlite.txt`: 19 passed، 0 skipped. الحزم الكاملة محلياً مع التغيير: SQLite 238 passed / 5 skipped؛ PostgreSQL 321 passed.
+
+بعد إصلاحات المراجعة (2026-12-19، Python 3.12.3، SQLite، مضيف واحد): `tests/security/test_node_secrets.py` ‏25 passed؛ المجموعة الكاملة `PYTHONPATH=$PWD/src pytest -q` ‏240 passed / 17 skipped (المتخطاة تتطلب PostgreSQL أساساً — `UAO_TEST_PG_DSN` غير مضبوط — فبوابة PostgreSQL غير مختبرة في هذا التشغيل المحلي).
 
 | المسار | الاختبار |
 |---|---|
@@ -21,6 +23,10 @@
 | التدقيق بالاسم لا بالقيمة | `test_decisions_are_logged_by_name_never_by_value` |
 | لا تسريب: المخرجات، رسالة الاستثناء، نقطة الحفظ، مخزن العامل، كل جداول المستوى التحكمي، `/v1/events`، `/v1/audit` | `test_end_to_end_grant_deny_and_no_leak` |
 | `model.chat` يرسل `Bearer` للمزود المضبوط فقط (خادم وهمي على 127.0.0.1 يُوقف بعد الاختبار) | `test_model_chat_sends_the_resolved_key_only_to_the_configured_provider` |
+| إصلاح مراجعة: سر داخل `bytes`/`set`/`frozenset`/كائن اعتباطي لا يصل نصياً إلى `buffer.db`/نقطة الحفظ/`outbox`/أي جدول، والمسار الطبيعي للأنواع غير JSON ما زال يعمل | `test_scrub_covers_bytes_sets_and_arbitrary_objects`، `test_secret_in_bytes_set_or_object_never_reaches_buffer_checkpoint_or_outbox` |
+| إصلاح مراجعة: ربط المفتاح بالمزود في المنح (`providers`)؛ مزود آخر أو مفتاح غير مربوط يُرفض `provider_denied` قبل أي طلب | `test_provider_binding_is_enforced_by_the_grant`، `test_model_chat_refuses_other_provider_plain_http_and_redirect` |
+| إصلاح مراجعة: `https` للمفاتيح (`http` لـloopback فقط) ورفض كل redirect فلا تتسرب `Authorization` لأصل آخر | `test_key_endpoint_scheme_rules`، `test_model_chat_refuses_other_provider_plain_http_and_redirect` |
+| إصلاح مراجعة: ملف سر غير UTF-8 يُرفض بسبب مستقر `unsafe_secret` دون كشف قيمة | `test_non_utf8_secret_file_is_refused_with_a_stable_reason` |
 
 ## التحقق بالطفرات (محلياً)
 
@@ -39,7 +45,8 @@
 
 ## CI على SHA الـPR
 
+- **تنبيه صدق الحالة:** تشغيلا CI أدناه على SHA قديم وليسا على رأس الـPR الحالي، وبعدهما تغيرت شيفرة المنتج نفسها بإصلاحات المراجعة (مسح الأنواع غير JSON، ربط المزود، https/redirect، UTF-8). لذلك B-11-NODE-SECRETS = PARTIAL وUAO-X09-006 = IN_PROGRESS حتى ينجح CI على الرأس الجديد؛ عندها فقط يُعاد تقييم VERIFIED. صُححت روابط المالك في هذا الملف وملفي JSON أدناه من `uooouy/maestro-uao` إلى `ouuuv/maestro-uao` (أرقام التشغيلات كما هي).
 - الـSHA: `b0ebcab68ebafc9aba0a42f37192c18e2fac0944`. بعده عُدّلت أوضاع chmod في الاختبارات فقط لإزالة تنبيهات CodeQL `py/overly-permissive-file` (0o644→0o640، 0o755→0o750). المزود يرفض أي بت للمجموعة/الآخرين (`mode & 0o077`) فلا يضعف الاختبار؛ ويُعاد CI على الـhead الجديد قبل الدمج.
-- [ci run 49250187657](https://github.com/uooouy/maestro-uao/actions/runs/49250187657): integrity، test 3.11/3.12/3.13، distributed-postgres، supply-chain، clean-install، ui-e2e — كلها success (`ci-b0ebcab-pr-run.json`).
-- [codeql run 49250187568](https://github.com/uooouy/maestro-uao/actions/runs/49250187568): التحليل success (`ci-b0ebcab-codeql-run.json`)؛ التنبيهات الأربعة أعلاه عولجت.
+- [ci run 49250187657](https://github.com/ouuuv/maestro-uao/actions/runs/49250187657): integrity، test 3.11/3.12/3.13، distributed-postgres، supply-chain، clean-install، ui-e2e — كلها success (`ci-b0ebcab-pr-run.json`).
+- [codeql run 49250187568](https://github.com/ouuuv/maestro-uao/actions/runs/49250187568): التحليل success (`ci-b0ebcab-codeql-run.json`)؛ التنبيهات الأربعة أعلاه عولجت.
 - مستوى الضمان: منفذ + مختبر + CI على SHA؛ مضيف واحد؛ **ليس** staging ولا متعدد المضيفين ولا إنتاج.

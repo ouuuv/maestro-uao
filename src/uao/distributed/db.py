@@ -33,7 +33,10 @@ class ConflictError(RuntimeError):
 
 
 def dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    # Strict JSON, no default=str: a non-JSON value (bytes/set/object that could carry a secret)
+    # must be scrubbed/normalized by the caller (worker scrub, control-plane redact), never
+    # stringified into the state store, checkpoint column or outbox payload here.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def loads(value: Any, default: Any = None) -> Any:

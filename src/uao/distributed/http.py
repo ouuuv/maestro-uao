@@ -81,7 +81,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 body, ctype, status = payload.body, payload.content_type, payload.status
                 extra = {**(extra or {}), **payload.headers}
             else:
-                body = json.dumps(payload, default=str).encode()
+                body = json.dumps(payload).encode()  # strict: never stringify non-JSON values to clients
                 ctype = "application/json"
             self.send_response(status)
             self.send_header("Content-Type", ctype)

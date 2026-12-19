@@ -18,14 +18,37 @@ def redact_text(text: str) -> str:
 
 
 def redact(value: Any) -> Any:
+    """Structural redaction that also normalizes to strict-JSON types.
+
+    ``bytes``/``set``/arbitrary objects are converted to their redacted text/list form here, so no
+    storage or transport step downstream needs ``default=str`` (which would stringify a secret
+    hidden in such a value into the state store, checkpoint, outbox or a log line)."""
     if isinstance(value, dict):
-        return {k: ("[REDACTED]" if isinstance(k, str) and _SECRET_KEY.search(k) and not k.endswith("_ref")
-                    else redact(v)) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [redact(v) for v in value]
+        out = {}
+        for k, v in value.items():
+            if isinstance(k, str):
+                key = redact_text(k)
+                out[key] = "[REDACTED]" if _SECRET_KEY.search(k) and not k.endswith("_ref") else redact(v)
+            elif k is None or isinstance(k, (bool, int, float)):
+                out[k] = redact(v)
+            else:
+                out[redact_text(str(k))] = redact(v)
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [redact(v) for v in value]
+        if isinstance(value, (set, frozenset)):
+            items.sort(key=repr)
+        return items
     if isinstance(value, str):
         return redact_text(value)
-    return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return redact_text(bytes(value).decode("utf-8", errors="replace"))
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    try:
+        return redact_text(str(value))
+    except Exception:
+        return "[unserializable omitted]"
 
 
 def new_token(prefix: str) -> str:

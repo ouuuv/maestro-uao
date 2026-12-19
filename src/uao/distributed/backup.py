@@ -54,7 +54,9 @@ def create_backup(db: Database, out_dir: str) -> dict:
             n = 0
             with gzip.open(path, "wt", encoding="utf-8") as f:
                 for row in cur.fetchall():
-                    line = json.dumps(dict(zip(cols, row)), default=str, sort_keys=True)
+                    # strict JSON, no default=str: every column is TEXT/INTEGER/REAL, so a non-JSON
+                    # value here would be a bug to surface, not stringify into a backup file
+                    line = json.dumps(dict(zip(cols, row)), sort_keys=True)
                     f.write(line + "\n")
                     h.update(line.encode())
                     n += 1

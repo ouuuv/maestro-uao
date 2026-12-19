@@ -237,9 +237,10 @@ class Worker:
             return
         if ctx.lease_lost.is_set():
             self.stats["stale_discarded"] += 1
-        if ctx.revealed:  # no revealed secret value may reach the on-disk buffer or the control plane
-            payload, n = scrub(payload, ctx.revealed)
-            self.stats["secret_values_scrubbed"] += n
+        # Always scrub+normalize: no revealed secret value (in str/bytes/set/object form) may reach
+        # the on-disk buffer or the control plane, and the payload must be strict-JSON for _buffer.
+        payload, n = scrub(payload, ctx.revealed)
+        self.stats["secret_values_scrubbed"] += n
         self._buffer(task["task_id"], task["lease_epoch"], kind, payload)
         self.stats["executed"] += 1
         with self._lock:
@@ -265,9 +266,8 @@ class Worker:
                 pass
 
     def _checkpoint(self, ctx: TaskContext, state: Any) -> None:
-        if ctx.revealed:
-            state, n = scrub(state, ctx.revealed)
-            self.stats["secret_values_scrubbed"] += n
+        state, n = scrub(state, ctx.revealed)  # same scrub+normalize as task output, before transport
+        self.stats["secret_values_scrubbed"] += n
         try:
             self.client.post(f"/v1/tasks/{ctx.task['task_id']}/checkpoint",
                              {"lease_epoch": ctx.task["lease_epoch"], "state": state})
@@ -277,8 +277,10 @@ class Worker:
     # ------------------------------------------------------------ store-and-forward
     def _buffer(self, task_id: str, epoch: int, kind: str, payload: Any) -> None:
         c = self._db()
+        # Strict JSON only, no default=str: callers pass scrub()-normalized payloads, and anything
+        # else must fail here rather than be stringified (with a possible secret inside) onto disk.
         c.execute("INSERT INTO reports(task_id, epoch, kind, payload, created_at) VALUES (?,?,?,?,?)",
-                  (task_id, epoch, kind, json.dumps(payload, default=str), time.time()))
+                  (task_id, epoch, kind, json.dumps(payload, allow_nan=False), time.time()))
         c.close()
         if not self.cp_reachable:
             self.stats["buffered_while_offline"] += 1
