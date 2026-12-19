@@ -104,6 +104,7 @@ class Service:
         self.leases = PartitionLeases(db, member_id, ttl=self.cfg.partition_ttl, address=address, version=version)
         self.fu = db.for_update()
         self.metrics: dict[str, float] = {"claims": 0, "completions": 0, "stale_reports": 0, "recovered_leases": 0,
+                                          "early_recoveries": 0,
                                           "reconciliations": 0, "scheduler_passes": 0, "fenced_rejections": 0,
                                           "backpressure_rejections": 0, "budget_rejections": 0}
 
@@ -833,6 +834,13 @@ class Service:
     def scheduler_pass(self, *, batch: int = 200) -> dict:
         self.metrics["scheduler_passes"] += 1
         stats = {"workflows": 0, "recovered": 0, "fenced": 0}
+        # Mark silent nodes OFFLINE before recovering leases, so a node that crossed node_ttl in this
+        # pass has its tasks recovered in the same pass instead of one tick later (UAO-X10-005).
+        if 0 in self.leases.held:
+            try:
+                self._expire_nodes()
+            except FencedError:
+                self.metrics["fenced_rejections"] += 1
         for part in list(self.leases.held):
             try:
                 stats["recovered"] += self._recover_leases(part)
@@ -850,11 +858,6 @@ class Service:
                     hook(part)
             except FencedError:
                 stats["fenced"] += 1
-                self.metrics["fenced_rejections"] += 1
-        if 0 in self.leases.held:
-            try:
-                self._expire_nodes()
-            except FencedError:
                 self.metrics["fenced_rejections"] += 1
         if stats["workflows"] or stats["recovered"]:
             self.notify_ready()  # dependencies satisfied, retries due or leases requeued (ADR-0024)
@@ -900,24 +903,40 @@ class Service:
                     {"workflow_id": t["workflow_id"], "name": t["name"], "reason": reason})
 
     def _expire_nodes(self) -> None:
+        # Only ACTIVE nodes go OFFLINE. A DRAINING node keeps its status however stale its heartbeat:
+        # flipping it to OFFLINE would let a later heartbeat revive it to ACTIVE (heartbeat revives
+        # OFFLINE only), silently undoing the drain. _recover_leases treats a silent DRAINING node
+        # exactly like an OFFLINE one, so recovery speed does not depend on the flip (UAO-X10-005).
         cutoff = time.time() - self.cfg.node_ttl
-        stale = self.db.query("SELECT node_id, tenant_id FROM nodes WHERE status IN ('ACTIVE','DRAINING') AND"
+        stale = self.db.query("SELECT node_id, tenant_id FROM nodes WHERE status='ACTIVE' AND"
                               " last_heartbeat<?", (cutoff,))
         if not stale:
             return
         with self.db.tx(lock=True) as c:
             self.leases.fence(c, 0, kind="nodes.offline")
             for n in stale:
-                if c.execute("UPDATE nodes SET status='OFFLINE' WHERE node_id=? AND last_heartbeat<? AND status IN"
-                             " ('ACTIVE','DRAINING')", (n["node_id"], cutoff)).rowcount:
+                if c.execute("UPDATE nodes SET status='OFFLINE' WHERE node_id=? AND last_heartbeat<? AND"
+                             " status='ACTIVE'", (n["node_id"], cutoff)).rowcount:
                     self._audit(c, self.member_id, "node.offline", n["tenant_id"], n["node_id"])
                     self._event(c, n["tenant_id"], 0, "node.offline", n["node_id"], {})
 
     def _recover_leases(self, part: int) -> int:
+        # A RUNNING task is recoverable when its lease expired, OR when its owner node is known
+        # silent: OFFLINE, or DRAINING with a heartbeat older than node_ttl (UAO-X10-005, ADR-0030).
+        # Waiting out the remaining lease (timeout_s + grace) after the node is already known dead
+        # only adds latency; the transition taken is identical either way, so fencing is unchanged:
+        # idempotent tasks requeue and the next claim bumps lease_epoch (the old holder's renew/
+        # complete then gets 409 stale_lease), non-idempotent tasks go to NEEDS_RECONCILIATION and
+        # are never re-dispatched automatically, and a late report from the same owner+epoch still
+        # resolves reconciliation exactly once via the effects ledger.
         now = time.time()
-        expired = self.db.query("SELECT task_id, workflow_id FROM tasks WHERE part=? AND status='RUNNING' AND lease_until<?"
-                                " ORDER BY workflow_id",
-                                (part, now))
+        cutoff = now - self.cfg.node_ttl
+        expired = self.db.query(
+            "SELECT t.task_id, t.workflow_id FROM tasks t LEFT JOIN nodes nd ON nd.node_id=t.lease_owner"
+            " WHERE t.part=? AND t.status='RUNNING' AND (t.lease_until<?"
+            " OR (nd.status IN ('OFFLINE','DRAINING') AND nd.last_heartbeat<?))"
+            " ORDER BY t.workflow_id",
+            (part, now, cutoff))
         if not expired:
             return 0
         n = 0
@@ -927,18 +946,32 @@ class Service:
                 if self.fu:
                     c.execute("SELECT 1 FROM workflows WHERE workflow_id=?" + self.fu, (row["workflow_id"],))
                 t = c.execute("SELECT * FROM tasks WHERE task_id=?" + self.fu, (row["task_id"],)).one()
-                if t is None or t["status"] != "RUNNING" or t["lease_until"] is None or t["lease_until"] >= now:
+                if t is None or t["status"] != "RUNNING":
                     continue
+                lease_expired = t["lease_until"] is not None and t["lease_until"] < now
+                early = False
+                if not lease_expired:
+                    # Re-check node silence inside the fenced transaction (locking the node row on
+                    # PostgreSQL serializes against a concurrent heartbeat): a node that came back
+                    # since the candidate scan keeps its lease.
+                    nd = c.execute("SELECT status, last_heartbeat FROM nodes WHERE node_id=?" + self.fu,
+                                   (t["lease_owner"],)).one()
+                    early = bool(nd and nd["status"] in ("OFFLINE", "DRAINING")
+                                 and nd["last_heartbeat"] < cutoff)
+                    if not early:
+                        continue
+                cause = "lease expired" if lease_expired else \
+                    f"node silent (heartbeat stale > {self.cfg.node_ttl:g}s); lease recovered early"
                 c.execute("UPDATE attempts SET status='LEASE_EXPIRED', finished_at=? WHERE task_id=? AND lease_epoch=?",
                           (now, t["task_id"], t["lease_epoch"]))
                 if t["cancel_requested"]:
-                    new, reason = "CANCELED", "lease expired after cancel request"
+                    new, reason = "CANCELED", f"{cause} after cancel request"
                 elif t["idempotent"] and t["attempts"] < t["max_attempts"]:
-                    new, reason = "READY", f"lease expired on {t['lease_owner']} (epoch {t['lease_epoch']}); requeued"
+                    new, reason = "READY", f"{cause} on {t['lease_owner']} (epoch {t['lease_epoch']}); requeued"
                 elif t["idempotent"]:
-                    new, reason = "FAILED", "lease expired; attempts exhausted"
+                    new, reason = "FAILED", f"{cause}; attempts exhausted"
                 else:
-                    new, reason = "NEEDS_RECONCILIATION", (f"lease expired on {t['lease_owner']}; non-idempotent effect"
+                    new, reason = "NEEDS_RECONCILIATION", (f"{cause} on {t['lease_owner']}; non-idempotent effect"
                                                            " state unknown; operator must verify")
                     c.execute("INSERT INTO dead_letters(source, ref_id, tenant_id, payload, error, created_at)"
                               " VALUES (?,?,?,?,?,?)", ("reconciliation", t["task_id"], t["tenant_id"],
@@ -952,6 +985,8 @@ class Service:
                 c.execute("UPDATE workflows SET dirty=1 WHERE workflow_id=?", (t["workflow_id"],))
                 self._event(c, t["tenant_id"], part, f"task.{new.lower()}", t["task_id"], {"reason": reason})
                 n += 1
+                if early:
+                    self.metrics["early_recoveries"] = self.metrics.get("early_recoveries", 0) + 1
         self.metrics["recovered_leases"] += n
         return n
 
