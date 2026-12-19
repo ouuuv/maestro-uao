@@ -117,8 +117,14 @@ def register_protocol(cls: type[Connector], *, replace: bool = False) -> type[Co
     manifest, factory and :class:`SecretResolver`, so replacing a protocol
     (e.g. ``python`` or ``http-json``) would hijack execution and credential
     resolution for every capability using it. Trusted host code that really
-    intends to substitute a connector must say so explicitly with
-    ``replace=True``; re-registering the same class is idempotent. On any
+    intends to substitute a connector must say so explicitly:
+    ``register_protocol(Cls, replace=True)`` with ``Cls`` defined *without*
+    the auto-registering decorator. Re-registering the same class object
+    is idempotent, but module reload is not: ``importlib.reload()``
+    re-executes the module and creates a new class object, so reloading a
+    decorated connector module (e.g. ``uao.adapters.python``) raises
+    ``protocol_conflict`` and leaves the original registration in place --
+    substitute explicitly as above, or restart the process. On any
     refusal nothing is registered.
     """
     def invalid(msg: str) -> UAOError:
