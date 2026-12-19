@@ -642,6 +642,7 @@ class Service:
         return {"lease_until": until, "cancel_requested": bool(t["cancel_requested"])}
 
     def checkpoint(self, p: Principal, task_id: str, epoch: int, state: Any) -> dict:
+        state = redact(state)  # defence in depth, as in complete(): checkpoints never persist secrets
         if len(dumps(state)) > MAX_PAYLOAD_BYTES:
             raise ApiError(413, "payload_too_large", "checkpoint too large")
         with self.db.tx() as c:

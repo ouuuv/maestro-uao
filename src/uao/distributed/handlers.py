@@ -7,6 +7,7 @@ worker-local configuration (no SSRF via task payloads, no secrets in manifests).
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import resource
@@ -16,6 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -29,8 +31,11 @@ class HandlerError(Exception):
 
 
 class TaskContext:
-    def __init__(self, task: dict, checkpoint_cb: Callable[["TaskContext", Any], None] | None = None):
+    def __init__(self, task: dict, checkpoint_cb: Callable[["TaskContext", Any], None] | None = None,
+                 secret_provider: Any = None):
         self.task = task
+        self._secrets = secret_provider
+        self.revealed: set[str] = set()  # values handed to the handler; scrubbed from everything it reports
         self.input = task.get("input") or {}
         self.idempotency_key: str = task["idempotency_key"]
         self.attempt: int = task.get("attempt", 1)
@@ -43,6 +48,27 @@ class TaskContext:
         self.checkpoint = state
         if self._cb:
             self._cb(self, state)
+
+    def secret(self, field: str, *, provider: str | None = None) -> str:
+        """Resolve the secret reference in ``input[field]`` via the worker-local provider (ADR-0028).
+
+        Only ``*_ref`` fields are resolvable, the value is never stored in the task, and any failure is
+        a non-retryable ``permanent`` error (retrying cannot grant access). ``provider`` names the
+        external provider the value will be sent to; the grant must list it (see SecretProvider)."""
+        from .secret_provider import SecretError
+        if not field.endswith("_ref"):
+            raise HandlerError(f"secret field {field!r} must end with _ref", category="permanent", retryable=False)
+        if self._secrets is None:
+            raise HandlerError("no secret provider configured on this worker", category="permanent",
+                               retryable=False)
+        try:
+            value = self._secrets.resolve(self.input.get(field), tenant_id=self.task.get("tenant_id", ""),
+                                          capability=self.task.get("capability", ""),
+                                          task_id=self.task.get("task_id", ""), provider=provider)
+        except SecretError as e:
+            raise HandlerError(f"secret {e.reason}: {e}", category="permanent", retryable=False) from None
+        self.revealed.add(value)
+        return value
 
     def sleep(self, seconds: float) -> None:
         if self.cancelled.wait(seconds):
@@ -147,20 +173,81 @@ def _effect_raw(ctx: TaskContext) -> Any:
 
 
 # ---------------------------------------------------------------- model provider
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: urllib would otherwise resend Authorization to the redirect target,
+    including a different origin. A provider that needs a new URL must be reconfigured worker-side."""
+
+    def redirect_request(self, *a: Any, **k: Any) -> None:
+        return None
+
+
+def _model_opener(with_key: bool) -> urllib.request.OpenerDirector:
+    """Opener for model.chat. With a key, proxies are disabled entirely (``ProxyHandler({})``):
+    ``build_opener`` otherwise adds a ProxyHandler from the ambient ``http_proxy``/``https_proxy``
+    environment, and with ``no_proxy`` not covering loopback the Bearer key would be sent in clear
+    text to that proxy on the http-loopback path. The ban covers https too: CONNECT would keep the
+    key inside TLS, but the destination, timing and availability of a credential-bearing request
+    would still depend on an intermediary the grant never named. Ambient proxy config is not part
+    of the grant, so a key-bearing request goes directly to the configured endpoint or fails;
+    a deployment that requires an egress proxy needs explicit, grant-bound configuration, not
+    environment inheritance. Keyless calls keep the default (proxy-aware) opener."""
+    if with_key:
+        return urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(_NoRedirect)
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_key_endpoint(provider: str, url: str) -> None:
+    """Fail closed before a credential is even resolved: Bearer keys only travel over https,
+    except plain http to a loopback endpoint (local model servers in tests/development)."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password or not u.hostname:
+        raise HandlerError(f"model provider {provider!r} endpoint must not carry credentials and must "
+                           "name a host", category="permanent", retryable=False)
+    if u.scheme == "https" or (u.scheme == "http" and _is_loopback(u.hostname)):
+        return
+    raise HandlerError(f"model provider {provider!r} endpoint must use https (http is allowed only for "
+                       "loopback) when an api_key_ref is sent", category="permanent", retryable=False)
+
+
 def model_chat(ctx: TaskContext) -> Any:
-    """OpenAI-compatible chat call. Provider endpoints come from worker env UAO_MODEL_ENDPOINTS (JSON name->url)."""
-    endpoints = json.loads(os.environ.get("UAO_MODEL_ENDPOINTS", "{}"))
+    """OpenAI-compatible chat call. Provider endpoints come from worker env UAO_MODEL_ENDPOINTS (JSON name->url).
+
+    The task may name a provider, but it cannot redirect a credential: with ``api_key_ref`` the secret
+    grant must list that provider (ADR-0028), the endpoint must be https (http only for loopback),
+    redirects are refused so Authorization can never be forwarded to another origin, and ambient
+    proxy environment variables are ignored so the key never transits an unnamed intermediary."""
+    try:
+        endpoints = json.loads(os.environ.get("UAO_MODEL_ENDPOINTS", "{}"))
+    except ValueError:
+        endpoints = None
+    if not isinstance(endpoints, dict):
+        raise HandlerError("UAO_MODEL_ENDPOINTS is not a JSON object of provider name to URL",
+                           category="permanent", retryable=False)
     provider = ctx.input.get("provider", "primary")
-    url = endpoints.get(provider)
-    if not url:
-        raise HandlerError(f"model provider {provider!r} not configured on this worker", category="permanent",
-                           retryable=False)
+    url = endpoints.get(provider) if isinstance(provider, str) else None
+    if not isinstance(url, str) or not url:
+        raise HandlerError(f"model provider {str(provider)[:64]!r} not configured on this worker",
+                           category="permanent", retryable=False)
     body = json.dumps({"model": ctx.input.get("model", "default"),
                        "messages": ctx.input.get("messages") or [{"role": "user", "content": str(ctx.input)}]}).encode()
-    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body,
-                                 headers={"Content-Type": "application/json", "Idempotency-Key": ctx.idempotency_key})
+    headers = {"Content-Type": "application/json", "Idempotency-Key": ctx.idempotency_key}
+    with_key = "api_key_ref" in ctx.input
+    if with_key:  # provider credential from the worker-local secret provider (ADR-0028)
+        _check_key_endpoint(provider, url)
+        headers["Authorization"] = "Bearer " + ctx.secret("api_key_ref", provider=provider)
+    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body, headers=headers)
+    opener = _model_opener(with_key)
     try:
-        with urllib.request.urlopen(req, timeout=float(ctx.input.get("timeout_s", 10))) as r:
+        with opener.open(req, timeout=float(ctx.input.get("timeout_s", 10))) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
         cat = "rate_limited" if e.code == 429 else ("unavailable" if e.code >= 500 else "permanent")
