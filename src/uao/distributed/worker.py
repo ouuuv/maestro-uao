@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import __version__
-from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext
+from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext, reject_revealed_artifact
 from .http import Client, HTTPError
 from .tracing import Tracer, parse_traceparent
 
@@ -260,6 +260,13 @@ class Worker:
                 pass
 
     def _put_artifact(self, ctx: TaskContext, name: str, data: bytes, media_type: str) -> dict:
+        # Re-check here, before any request: TaskContext.put_artifact already refused revealed
+        # values, but a handler reaching this callback directly must not bypass the guard.
+        # Rebase note (#20 / UAO-X09-006, not yet merged): that branch changes the TaskContext
+        # construction in _execute (secret_provider=...) and scrubs output/checkpoints; keep
+        # both that and this guard when rebasing #21 onto it -- expected conflict is textual,
+        # in _execute/imports, not semantic.
+        reject_revealed_artifact(data, getattr(ctx, "revealed", ()), name, media_type)
         q = urllib.parse.urlencode({"lease_epoch": ctx.task["lease_epoch"], "name": name, "media_type": media_type})
         try:
             out = self.client.request("POST", f"/v1/tasks/{ctx.task['task_id']}/artifacts?{q}", raw=data,

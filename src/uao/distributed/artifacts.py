@@ -16,6 +16,7 @@ Design (single control-plane host; see ADR-0029 for limits):
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -27,6 +28,8 @@ from . import audit
 from .auth import AuthError, Principal, require, scope_tenant
 from .db import Database
 from .secrets import redact
+
+log = logging.getLogger("uao.artifacts")
 
 # fullmatch (not $) everywhere: "$" also matches just before a trailing newline, which would let
 # "x.txt\n" / "text/plain\n" through into download response headers.
@@ -70,8 +73,9 @@ class ArtifactStore:
         os.chmod(self.root, 0o700)
         try:  # make the root directory entry itself durable; best-effort (parent may not allow fsync)
             _fsync_dir(os.path.dirname(self.root) or ".")
-        except OSError:
-            pass
+        except OSError as e:  # logged, not silent (README: every failure is logged); type only,
+            # never exception text, which could carry paths or other sensitive detail
+            log.warning("artifact store root fsync failed (%s); continuing best-effort", type(e).__name__)
 
     def _tdir(self, tenant: str) -> str:
         return os.path.join(self.root, hashlib.sha256(tenant.encode()).hexdigest()[:32])
@@ -197,7 +201,7 @@ def _discard_orphan(db: Database, store: ArtifactStore, tenant: str, sha: str) -
     Runs under the tenant lock and deletes only if no metadata row for this tenant references the blob,
     so a referenced (deduplicated) blob is never removed. A concurrent upload of the same content that
     already deduplicated against this blob re-creates it inside the lock before inserting (see _insert),
-    so deleting here cannot strand its metadata. Failures are swallowed: the original error matters more,
+    so deleting here cannot strand its metadata. Failures are logged as a warning and not raised: the original error matters more,
     and a leftover orphan is the previously declared no-GC limit, not a quota bypass.
     """
     try:
@@ -207,8 +211,8 @@ def _discard_orphan(db: Database, store: ArtifactStore, tenant: str, sha: str) -
                             (tenant, sha)).one()
             if ref is None:
                 store.discard(tenant, sha)
-    except Exception:
-        pass
+    except Exception as e:  # logged, not silent; type only -- exception text is not trusted
+        log.warning("orphan artifact cleanup failed (%s); blob may remain unreferenced", type(e).__name__)
 
 
 def _insert(db: Database, store: ArtifactStore, c: Any, *, tenant: str, workflow_id: str | None,

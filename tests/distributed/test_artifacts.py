@@ -349,3 +349,153 @@ def test_wrong_content_type_is_415_not_empty_artifact(acl):
     assert sub.get("/v1/artifacts")["artifacts"] == []
     ok = up(sub, b"", name="empty.bin")  # a genuinely empty octet-stream upload is still allowed
     assert ok["size"] == 0
+
+
+# ------------------------------------------------- revealed-value upload guard (review 3.2)
+_REVEALED = "revealed-test-value-9f8e7d6c5b4a3210"
+
+
+def _ctx_with_revealed():
+    from uao.distributed.handlers import TaskContext
+    ctx = TaskContext({"idempotency_key": "k1", "task_id": "t1", "lease_epoch": 3, "input": {}})
+    ctx.revealed.add(_REVEALED)
+    return ctx
+
+
+def test_put_artifact_rejects_revealed_value_raw_and_encoded():
+    import base64
+
+    from uao.distributed.handlers import HandlerError
+    raw = _REVEALED.encode()
+    payloads = [
+        b"prefix " + raw + b" suffix",                                  # raw
+        base64.b64encode(raw),                                          # base64
+        base64.urlsafe_b64encode(raw).rstrip(b"="),                     # urlsafe, unpadded
+        base64.b64encode(b"xx" + raw + b"yy"),                          # base64, shifted alignment
+        raw.hex().encode(),                                             # hex
+        raw.hex().upper().encode(),                                     # hex upper
+        b"data: " + base64.b64encode(raw) + b"\n",                      # embedded base64 token
+    ]
+    for data in payloads:
+        ctx = _ctx_with_revealed()
+        calls = []
+        ctx.artifact_cb = lambda *a: calls.append(a) or {"artifact_id": "art_x"}
+        with pytest.raises(HandlerError) as e:
+            ctx.put_artifact("out.bin", data)
+        assert e.value.retryable is False and e.value.category == "permanent"
+        assert _REVEALED not in str(e.value) and data.decode(errors="ignore") not in str(e.value)
+        assert calls == []  # nothing was handed to the upload path / control plane
+    # the name travels to the control plane too: a revealed value there is rejected as well
+    ctx = _ctx_with_revealed()
+    calls = []
+    ctx.artifact_cb = lambda *a: calls.append(a) or {}
+    with pytest.raises(HandlerError):
+        ctx.put_artifact(_REVEALED + ".txt", b"clean")
+    assert calls == []
+
+
+def test_put_artifact_clean_upload_still_works():
+    import base64
+    ctx = _ctx_with_revealed()
+    seen = []
+    ctx.artifact_cb = lambda c, name, data, mt: seen.append((name, data, mt)) or {"artifact_id": "art_ok"}
+    out = ctx.put_artifact("report.txt", b"ordinary report " + base64.b64encode(b"unrelated bytes"),
+                           "text/plain")
+    assert out == {"artifact_id": "art_ok"} and seen[0][0] == "report.txt"
+    # a context that revealed nothing is unaffected
+    from uao.distributed.handlers import TaskContext
+    plain = TaskContext({"idempotency_key": "k2", "input": {}})
+    plain.artifact_cb = lambda c, name, data, mt: {"size": len(data)}
+    assert plain.put_artifact("a.bin", b"anything") == {"size": 8}
+
+
+def test_worker_put_artifact_rechecks_revealed_before_any_request():
+    """Defence in depth: even bypassing TaskContext.put_artifact, Worker._put_artifact refuses
+    before a single byte is sent to the control plane."""
+    import base64
+
+    from uao.distributed.handlers import HandlerError
+    from uao.distributed.worker import Worker
+    w = Worker.__new__(Worker)
+    w.stats = {}
+    requests = []
+
+    class _Client:
+        def request(self, *a, **kw):
+            requests.append((a, kw))
+            return {"artifact_id": "art_ok"}
+    w.client = _Client()
+    ctx = _ctx_with_revealed()
+    for data in (b"x" + _REVEALED.encode(), base64.b64encode(_REVEALED.encode()),
+                 _REVEALED.encode().hex().encode()):
+        with pytest.raises(HandlerError) as e:
+            w._put_artifact(ctx, "out.bin", data, "application/octet-stream")
+        assert _REVEALED not in str(e.value)
+    assert requests == [] and w.stats == {}
+    assert w._put_artifact(ctx, "clean.txt", b"clean bytes", "text/plain") == {"artifact_id": "art_ok"}
+    assert len(requests) == 1 and w.stats["artifacts_uploaded"] == 1
+
+
+def test_revealed_value_never_reaches_artifact_store_or_control_plane(acl, tmp_path):
+    """End to end: a handler that resolved a value cannot persist it as an artifact; the clean
+    upload in the same task still succeeds and is the only artifact that exists."""
+    import base64
+
+    from uao.distributed.handlers import HandlerError
+    value = _REVEALED
+
+    def leaky(ctx):
+        ctx.revealed.add(value)  # as ctx.secret() does in UAO-X09-006 (#20)
+        rejected = 0
+        for data in (value.encode(), base64.b64encode(value.encode())):
+            try:
+                ctx.put_artifact("leak.bin", data)
+            except HandlerError:
+                rejected += 1
+        meta = ctx.put_artifact("clean.txt", b"clean report\n", "text/plain")
+        return {"rejected": rejected, "artifact_id": meta["artifact_id"]}
+
+    sub = acl.token("acme", ["submitter"])
+    acl.worker("acme", ["leaky"], handlers={"leaky": leaky})
+    r = sub.post("/v1/workflows", wf({"name": "w", "capability": "leaky", "timeout_s": 30}))
+    w = acl.wait_workflow(sub, r["workflow_id"])
+    assert w["status"] == "SUCCEEDED", w
+    assert w["tasks"][0]["output"]["rejected"] == 2
+    assert value not in str(w)
+    arts = sub.get("/v1/artifacts")["artifacts"]
+    assert [a["name"] for a in arts] == ["clean.txt"]  # no artifact was created for the leaks
+    assert sub.request("GET", f"/v1/artifacts/{arts[0]['artifact_id']}/content") == b"clean report\n"
+    # nothing on disk in the store and nothing in control-plane metadata/audit carries the value
+    needles = [value.encode(), base64.b64encode(value.encode()), value.encode().hex().encode()]
+    for blob in _blobs(tmp_path / "artifacts"):
+        content = open(blob, "rb").read()
+        assert all(n not in content for n in needles)
+    db = Database(acl.dsn)
+    for table in ("artifacts", "audit"):
+        rows = db.query(f"SELECT * FROM {table}")
+        assert all(value not in str(row) for row in rows), table
+    assert len(db.query("SELECT id FROM artifacts")) == 1
+
+
+def test_swallowed_artifact_failures_are_logged_without_leaking(caplog, tmp_path, monkeypatch):
+    """_discard_orphan and the root fsync stay best-effort, but log a warning (review 3.2);
+    the log line carries the failure type only, never exception text that could hold a value."""
+    import logging
+
+    class _BrokenDb:
+        def tx(self):
+            raise RuntimeError("boom " + _REVEALED)
+    with caplog.at_level(logging.WARNING, logger="uao.artifacts"):
+        artifacts._discard_orphan(_BrokenDb(), None, "acme", "0" * 64)  # must not raise
+    assert "orphan" in caplog.text and "RuntimeError" in caplog.text
+    assert _REVEALED not in caplog.text
+    caplog.clear()
+
+    def _bad_fsync(path):
+        raise OSError("no fsync " + _REVEALED)
+    monkeypatch.setattr(artifacts, "_fsync_dir", _bad_fsync)
+    with caplog.at_level(logging.WARNING, logger="uao.artifacts"):
+        store = artifacts.ArtifactStore(str(tmp_path / "s2"))  # must not raise
+    assert store.root.endswith("s2")
+    assert "fsync" in caplog.text and "OSError" in caplog.text
+    assert _REVEALED not in caplog.text
