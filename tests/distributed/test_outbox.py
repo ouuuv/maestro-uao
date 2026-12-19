@@ -42,7 +42,13 @@ def test_webhook_signed_at_least_once_and_inbox_dedupe(cluster, monkeypatch):
     cluster.worker("acme", ["echo"])
     wid = c.post("/v1/workflows", {"name": "w", "tasks": [{"name": "a", "capability": "echo"}]})["workflow_id"]
     cluster.wait_workflow(c, wid)
-    wait_for(lambda: any(json.loads(b)["type"] == "uao.workflow.succeeded" for _, b in rx.received), 15)
+    # wait for both the success event and the retried duplicate of the failed first
+    # attempt (relay backoff may deliver the duplicate after the success event)
+    def _dup_and_succeeded():
+        ids = [json.loads(b)["id"] for _, b in rx.received]
+        types = [json.loads(b)["type"] for _, b in rx.received]
+        return len(ids) > len(set(ids)) and "uao.workflow.succeeded" in types
+    wait_for(_dup_and_succeeded, 15)
     secret = b"s3cr3t-value-for-test"
     for h, b in rx.received:
         assert verify_signature(secret, b, h)

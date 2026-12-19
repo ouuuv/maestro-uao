@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 **Do not open public issues for security problems.** Use GitHub's private vulnerability reporting:
-[Report a vulnerability](https://github.com/uooouy/maestro-uao/security/advisories/new) (Security → Advisories → "Report a vulnerability").
+[Report a vulnerability](https://github.com/ouuuv/maestro-uao/security/advisories/new) (Security → Advisories → "Report a vulnerability").
 
 Please include: affected version/commit, component (control plane, worker, OT gateway, connector, UI), reproduction steps, impact, and any suggested fix. Never include real credentials, production endpoints or personal data in a report; use placeholders.
 

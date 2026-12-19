@@ -33,7 +33,12 @@ class ConflictError(RuntimeError):
 
 
 def dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    # Strict JSON, no default=str and no NaN/Infinity literals (allow_nan=False): a non-JSON
+    # value (bytes/set/object that could carry a secret, or a non-finite float) must be
+    # scrubbed/normalized by the caller (worker scrub, control-plane redact -- both map
+    # non-finite floats to None), never stringified into the state store, checkpoint column
+    # or outbox payload here. Anything unnormalized fails loudly instead of being stored.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def loads(value: Any, default: Any = None) -> Any:
