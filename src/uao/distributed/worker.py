@@ -32,6 +32,7 @@ from typing import Any, Callable
 from .. import __version__
 from .handlers import BUILTIN_HANDLERS, HandlerError, TaskContext
 from .http import Client, HTTPError
+from .secret_provider import SecretProvider, scrub
 from .tracing import Tracer, parse_traceparent
 
 log = logging.getLogger("uao.worker")
@@ -53,6 +54,8 @@ class WorkerConfig:
     cert: str | None = None
     key: str | None = None
     handlers: dict[str, Callable[[TaskContext], Any]] = field(default_factory=dict)
+    secrets_policy: str | None = None  # worker-local secret policy (ADR-0028); None = no secrets on this node
+    secrets_dir: str | None = None
 
 
 class Worker:
@@ -63,6 +66,8 @@ class Worker:
         unknown = [c for c in cfg.capabilities if c not in self.handlers]
         if unknown:
             raise ValueError(f"no handler for capabilities {unknown}")
+        # fail closed before enrolling: an unsafe or malformed policy stops the worker
+        self.secrets = SecretProvider(cfg.secrets_policy, cfg.secrets_dir) if cfg.secrets_policy else None
         self.buf_path = os.path.join(cfg.state_dir, "buffer.db")
         self._init_buffer()
         self.node_id, self.token = self._identity()
@@ -78,7 +83,7 @@ class Worker:
         self._inflight = 0
         self._slots = threading.Condition()
         self.stats = {"executed": 0, "reported": 0, "stale_discarded": 0, "buffered_while_offline": 0,
-                      "cp_unreachable": 0, "lease_requests": 0}
+                      "cp_unreachable": 0, "lease_requests": 0, "secret_values_scrubbed": 0}
         self.cp_reachable = True
 
     # ------------------------------------------------------------ identity & buffer
@@ -206,7 +211,7 @@ class Worker:
                                  name=f"task-{task['task_id']}").start()
 
     def _execute(self, task: dict) -> None:
-        ctx = TaskContext(task, checkpoint_cb=self._checkpoint)
+        ctx = TaskContext(task, checkpoint_cb=self._checkpoint, secret_provider=self.secrets)
         with self._lock:
             self.running[task["task_id"]] = ctx
         renew_stop = threading.Event()
@@ -232,6 +237,10 @@ class Worker:
             return
         if ctx.lease_lost.is_set():
             self.stats["stale_discarded"] += 1
+        # Always scrub+normalize: no revealed secret value (in str/bytes/set/object form) may reach
+        # the on-disk buffer or the control plane, and the payload must be strict-JSON for _buffer.
+        payload, n = scrub(payload, ctx.revealed)
+        self.stats["secret_values_scrubbed"] += n
         self._buffer(task["task_id"], task["lease_epoch"], kind, payload)
         self.stats["executed"] += 1
         with self._lock:
@@ -257,6 +266,8 @@ class Worker:
                 pass
 
     def _checkpoint(self, ctx: TaskContext, state: Any) -> None:
+        state, n = scrub(state, ctx.revealed)  # same scrub+normalize as task output, before transport
+        self.stats["secret_values_scrubbed"] += n
         try:
             self.client.post(f"/v1/tasks/{ctx.task['task_id']}/checkpoint",
                              {"lease_epoch": ctx.task["lease_epoch"], "state": state})
@@ -266,8 +277,10 @@ class Worker:
     # ------------------------------------------------------------ store-and-forward
     def _buffer(self, task_id: str, epoch: int, kind: str, payload: Any) -> None:
         c = self._db()
+        # Strict JSON only, no default=str: callers pass scrub()-normalized payloads, and anything
+        # else must fail here rather than be stringified (with a possible secret inside) onto disk.
         c.execute("INSERT INTO reports(task_id, epoch, kind, payload, created_at) VALUES (?,?,?,?,?)",
-                  (task_id, epoch, kind, json.dumps(payload, default=str), time.time()))
+                  (task_id, epoch, kind, json.dumps(payload, allow_nan=False), time.time()))
         c.close()
         if not self.cp_reachable:
             self.stats["buffered_while_offline"] += 1
@@ -353,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cert")
     ap.add_argument("--key")
     ap.add_argument("--ready-file")
+    ap.add_argument("--secrets-policy", help="worker-local secret policy JSON (ADR-0028); file and dir must be 0700/0600")
+    ap.add_argument("--secrets-dir", help="directory for file secrets (default: the policy file directory)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=os.environ.get("UAO_LOG_LEVEL", "WARNING"))
     labels = dict(kv.split("=", 1) for kv in a.labels.split(",") if "=" in kv)
@@ -360,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     w = Worker(WorkerConfig(cp_urls=a.cp.split(","), state_dir=a.state_dir, enrollment_token=tok,
                             capabilities=[c for c in a.capabilities.split(",") if c], labels=labels,
                             max_concurrency=a.concurrency, version=a.version, heartbeat_s=a.heartbeat,
-                            poll_wait_s=a.poll_wait, ca=a.ca, cert=a.cert, key=a.key))
+                            poll_wait_s=a.poll_wait, ca=a.ca, cert=a.cert, key=a.key,
+                            secrets_policy=a.secrets_policy, secrets_dir=a.secrets_dir))
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=w.drain_and_stop, daemon=True).start())
     signal.signal(signal.SIGINT, lambda *_: w.kill())
     if a.ready_file:
