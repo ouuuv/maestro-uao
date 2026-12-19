@@ -224,6 +224,9 @@ def scrub(value: Any, revealed: set[str] | frozenset[str]) -> tuple[Any, int]:
     objects become their scrubbed ``str()``, non-finite floats become ``None``, and cyclic or
     over-deep structures are truncated with a marker instead of crashing the reporting path.
     Normalization happens even when nothing was revealed, so handler output is always bufferable.
+    Keys that collide after normalization (``{"a": 1, b"a": 2}``, or ``1`` vs ``"1"`` which are
+    distinct in Python but the same JSON key) are distinguished with a ``#2``/``#3`` suffix on the
+    later key instead of silently dropping a value; the first key keeps its name.
     """
     secrets = sorted((s for s in revealed if s), key=len, reverse=True)
 
@@ -256,7 +259,7 @@ def scrub(value: Any, revealed: set[str] | frozenset[str]) -> tuple[Any, int]:
         if isinstance(v, dict):
             if id(v) in seen:
                 return "[circular omitted]", 0
-            out, total = {}, 0
+            out, total, used = {}, 0, set()
             for k, x in v.items():
                 if isinstance(k, str):
                     ck, n1 = clean_text(k)
@@ -267,6 +270,13 @@ def scrub(value: Any, revealed: set[str] | frozenset[str]) -> tuple[Any, int]:
                     if not isinstance(ck, str):
                         ck = json.dumps(ck, sort_keys=True)
                 cx, n2 = walk(x, depth + 1, seen | {id(v)})
+                name = ck if isinstance(ck, str) else json.dumps(ck)  # the JSON object key it becomes
+                if name in used:  # collision after normalization: distinguish, never drop a value
+                    i = 2
+                    while f"{name}#{i}" in used:
+                        i += 1
+                    ck = name = f"{name}#{i}"
+                used.add(name)
                 out[ck] = cx
                 total += n1 + n2
             return out, total

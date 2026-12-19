@@ -181,6 +181,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _model_opener(with_key: bool) -> urllib.request.OpenerDirector:
+    """Opener for model.chat. With a key, proxies are disabled entirely (``ProxyHandler({})``):
+    ``build_opener`` otherwise adds a ProxyHandler from the ambient ``http_proxy``/``https_proxy``
+    environment, and with ``no_proxy`` not covering loopback the Bearer key would be sent in clear
+    text to that proxy on the http-loopback path. The ban covers https too: CONNECT would keep the
+    key inside TLS, but the destination, timing and availability of a credential-bearing request
+    would still depend on an intermediary the grant never named. Ambient proxy config is not part
+    of the grant, so a key-bearing request goes directly to the configured endpoint or fails;
+    a deployment that requires an egress proxy needs explicit, grant-bound configuration, not
+    environment inheritance. Keyless calls keep the default (proxy-aware) opener."""
+    if with_key:
+        return urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(_NoRedirect)
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -208,7 +223,8 @@ def model_chat(ctx: TaskContext) -> Any:
 
     The task may name a provider, but it cannot redirect a credential: with ``api_key_ref`` the secret
     grant must list that provider (ADR-0028), the endpoint must be https (http only for loopback),
-    and redirects are refused so Authorization can never be forwarded to another origin."""
+    redirects are refused so Authorization can never be forwarded to another origin, and ambient
+    proxy environment variables are ignored so the key never transits an unnamed intermediary."""
     try:
         endpoints = json.loads(os.environ.get("UAO_MODEL_ENDPOINTS", "{}"))
     except ValueError:
@@ -224,11 +240,12 @@ def model_chat(ctx: TaskContext) -> Any:
     body = json.dumps({"model": ctx.input.get("model", "default"),
                        "messages": ctx.input.get("messages") or [{"role": "user", "content": str(ctx.input)}]}).encode()
     headers = {"Content-Type": "application/json", "Idempotency-Key": ctx.idempotency_key}
-    if "api_key_ref" in ctx.input:  # provider credential from the worker-local secret provider (ADR-0028)
+    with_key = "api_key_ref" in ctx.input
+    if with_key:  # provider credential from the worker-local secret provider (ADR-0028)
         _check_key_endpoint(provider, url)
         headers["Authorization"] = "Bearer " + ctx.secret("api_key_ref", provider=provider)
     req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body, headers=headers)
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = _model_opener(with_key)
     try:
         with opener.open(req, timeout=float(ctx.input.get("timeout_s", 10))) as r:
             data = json.loads(r.read())

@@ -11,6 +11,8 @@
 
 بعد إصلاحات المراجعة (2026-12-19، Python 3.12.3، SQLite، مضيف واحد): `tests/security/test_node_secrets.py` ‏25 passed؛ المجموعة الكاملة `PYTHONPATH=$PWD/src pytest -q` ‏240 passed / 17 skipped (المتخطاة تتطلب PostgreSQL أساساً — `UAO_TEST_PG_DSN` غير مضبوط — فبوابة PostgreSQL غير مختبرة في هذا التشغيل المحلي).
 
+بعد إصلاح مراجعة الوكيل (2026-12-19، نفس البيئة المحلية): `tests/security/test_node_secrets.py` ‏29 passed؛ المجموعة الكاملة 244 passed / 17 skipped؛ أدوات الحوكمة `roadmap check` و`traceability check` و`status_log check` كلها تعيد 0. الاختبارات الأربعة الجديدة فشلت قبل الإصلاح (طفرة)، وأُعيد إنتاج التسريب سلوكياً قبل الإصلاح: مع `http_proxy` مضبوط و`no_proxy` فارغ وصل الطلب إلى خادم وكيل محلي حاملاً `Authorization: Bearer` ولم يصل النقطة المضبوطة؛ بعد الإصلاح يصل النقطة مباشرة ولا يصل الوكيل. لم يُشغَّل CI على هذا الرأس بعد، فتبقى الحالة PARTIAL.
+
 | المسار | الاختبار |
 |---|---|
 | منح إيجابي (مستأجر وقدرة مسموحان) | `test_grant_resolves_only_for_allowed_tenant_and_capability`، `test_end_to_end_grant_deny_and_no_leak` |
@@ -27,6 +29,9 @@
 | إصلاح مراجعة: ربط المفتاح بالمزود في المنح (`providers`)؛ مزود آخر أو مفتاح غير مربوط يُرفض `provider_denied` قبل أي طلب | `test_provider_binding_is_enforced_by_the_grant`، `test_model_chat_refuses_other_provider_plain_http_and_redirect` |
 | إصلاح مراجعة: `https` للمفاتيح (`http` لـloopback فقط) ورفض كل redirect فلا تتسرب `Authorization` لأصل آخر | `test_key_endpoint_scheme_rules`، `test_model_chat_refuses_other_provider_plain_http_and_redirect` |
 | إصلاح مراجعة: ملف سر غير UTF-8 يُرفض بسبب مستقر `unsafe_secret` دون كشف قيمة | `test_non_utf8_secret_file_is_refused_with_a_stable_reason` |
+| إصلاح مراجعة (حاجب): وكيل بيئة `http_proxy`/`https_proxy` مع `no_proxy` فارغ لا يصله الطلب الحامل للمفتاح؛ يصل نقطة loopback المضبوطة مباشرة. الوكيل معطّل كلياً في مسار المفتاح لـ`https` أيضاً (قرار موثق في ADR-0028 §7) | `test_model_chat_key_never_goes_through_env_proxy` |
+| إصلاح مراجعة (غير حاجب): تصادم مفاتيح بعد التطبيع في `scrub`/`redact` (`{"a":1, b"a":2}` و`1` مقابل `"1"`) يُميَّز بلاحقة `#2` ولا تُسقط قيمة | `test_scrub_and_redact_do_not_silently_drop_colliding_keys` |
+| إصلاح مراجعة (غير حاجب): اتساق NaN/Infinity — `scrub` و`redact` يحوّلانها إلى `None`، و`db.dumps` صارم (`allow_nan=False`)، وثوابت `NaN`/`Infinity` في JSON الوارد تُرفض `400 invalid_json` | `test_nan_is_consistent_across_scrub_redact_and_db_dumps`، `test_non_finite_json_constants_are_rejected_at_the_http_boundary` |
 
 ## التحقق بالطفرات (محلياً)
 
@@ -36,6 +41,7 @@
 | إلغاء فحص المستأجر | 4 اختبارات (الوحدة، التدقيق، السياق، الطرفي) |
 | إلغاء فحص صلاحيات ملف السر | `test_unsafe_secret_files_are_refused_and_rotation_takes_effect` |
 | إلغاء فحص خصوصية السياسة/المجلد | `test_policy_and_directory_must_be_private`، `test_worker_refuses_to_start_with_unsafe_policy` |
+| حالة ما قبل إصلاح الوكيل/التصادم/NaN (الاختبارات الجديدة على الشيفرة السابقة) | الاختبارات الأربعة الجديدة كلها فشلت؛ وإعادة إنتاج سلوكية أظهرت وصول `Bearer` إلى الوكيل المحلي |
 
 ## الحدود
 

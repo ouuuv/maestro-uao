@@ -17,6 +17,10 @@ from urllib.parse import parse_qs, urlsplit
 MAX_BODY = 1024 * 1024
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-JSON constant {name}")
+
+
 class HTTPError(Exception):
     def __init__(self, status: int, code: str, message: str = ""):
         super().__init__(f"{status} {code}: {message}")
@@ -103,7 +107,9 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 body = None
                 if raw:
                     try:
-                        body = json.loads(raw)
+                        # parse_constant rejects NaN/Infinity/-Infinity: not JSON, and storing
+                        # them would break strict-JSON persistence (db.dumps allow_nan=False).
+                        body = json.loads(raw, parse_constant=_reject_constant)
                     except ValueError:
                         raise HTTPError(400, "invalid_json")
                 m = router.match(method, u.path)

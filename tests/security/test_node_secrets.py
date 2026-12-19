@@ -442,3 +442,85 @@ def test_non_utf8_secret_file_is_refused_with_a_stable_reason(tmp_path):
         prov.resolve("secretref:db", tenant_id="acme", capability="use_secret")
     assert e.value.reason == "unsafe_secret" and "UTF-8" in str(e.value)
     assert "binary" not in str(e.value) and prov.stats["denied"] == 1
+
+
+# ---------------------------------------------------------------- env proxy must not see the key (review fix d)
+def test_model_chat_key_never_goes_through_env_proxy(tmp_path, monkeypatch):
+    """build_opener() would add a ProxyHandler from http_proxy: with no_proxy not covering
+    loopback, the Bearer key would be sent in clear text to the proxy. The key path must
+    connect directly, for http loopback and https alike (ambient proxy config is not part
+    of the grant)."""
+    import urllib.request
+
+    from uao.distributed.handlers import _model_opener
+
+    # Even with a proxy in the environment, the key-path opener (http loopback and https alike)
+    # carries no effective ProxyHandler: ProxyHandler({}) suppresses the env-derived one.
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    key_proxies = [h.proxies for h in _model_opener(True).handlers
+                   if isinstance(h, urllib.request.ProxyHandler)]
+    assert all(not proxies for proxies in key_proxies)
+    env_proxies = [h.proxies for h in _model_opener(False).handlers
+                   if isinstance(h, urllib.request.ProxyHandler)]
+    assert any(env_proxies)  # sanity: the env proxy really would have been picked up by default
+
+    v = _value()
+    seen_target, seen_proxy = [], []
+    target = _recording_server(seen_target)
+    proxy = _recording_server(seen_proxy)  # would happily answer, and record the key, if used
+    try:
+        monkeypatch.setenv("UAO_MODEL_ENDPOINTS",
+                           json.dumps({"primary": f"http://127.0.0.1:{target.server_port}"}))
+        for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+            monkeypatch.setenv(var, f"http://127.0.0.1:{proxy.server_port}")
+        for var in ("no_proxy", "NO_PROXY"):
+            monkeypatch.setenv(var, "")  # loopback NOT exempted: the reviewer's exact setup
+        pol = _setup(tmp_path, {"llm": {"file": "llm.key", "tenants": ["acme"],
+                                        "capabilities": ["model.chat"], "providers": ["primary"]}},
+                     {"llm.key": v})
+        task = {"task_id": "t", "tenant_id": "acme", "capability": "model.chat",
+                "idempotency_key": "k",
+                "input": {"provider": "primary", "api_key_ref": "secretref:llm", "messages": []}}
+        out = model_chat(TaskContext(task, secret_provider=SecretProvider(str(pol))))
+        assert out["content"] == "hi"
+        assert seen_target == [f"Bearer {v}"]  # reached the configured endpoint directly
+        assert seen_proxy == []  # and never the ambient proxy
+    finally:
+        for srv in (target, proxy):
+            srv.shutdown()
+            srv.server_close()
+
+
+# ---------------------------------------------------------------- key collisions / NaN consistency (review fix e)
+def test_scrub_and_redact_do_not_silently_drop_colliding_keys():
+    from uao.distributed.secrets import redact
+
+    out, _ = scrub({"a": 1, b"a": 2, "a#2": 3}, set())
+    assert sorted(out.values()) == [1, 2, 3] and out["a"] == 1  # nothing dropped, first keeps the name
+    out, _ = scrub({1: "x", "1": "y"}, set())  # distinct in Python, same JSON key
+    assert sorted(out.values()) == ["x", "y"] and len(json.loads(json.dumps(out, allow_nan=False))) == 2
+    out = redact({"a": 1, b"a": 2})
+    assert sorted(out.values()) == [1, 2] and out["a"] == 1
+
+
+def test_nan_is_consistent_across_scrub_redact_and_db_dumps():
+    from uao.distributed.db import dumps
+    from uao.distributed.secrets import redact
+
+    nan, inf = float("nan"), float("inf")
+    assert scrub({"x": nan, "y": [inf, -inf]}, set())[0] == {"x": None, "y": [None, None]}
+    assert redact({"x": nan, "y": [inf], nan: 1}) == {"x": None, "y": [None], None: 1}
+    assert json.loads(dumps(redact({"x": nan}))) == {"x": None}
+    with pytest.raises(ValueError):  # strict JSON backstop: never store NaN/Infinity literals
+        dumps({"x": nan})
+
+
+def test_non_finite_json_constants_are_rejected_at_the_http_boundary(cl):
+    from uao.distributed.http import HTTPError
+
+    a = cl.token("acme", ["tenant_admin"])
+    with pytest.raises(HTTPError) as e:  # NaN is not JSON: 400, not stored, not a 500
+        a.post("/v1/workflows", {"name": "nan", "tasks": [
+            {"name": "t", "capability": "echo", "input": {"x": float("nan")}}]})
+    assert e.value.status == 400 and e.value.code == "invalid_json"
