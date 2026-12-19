@@ -168,3 +168,61 @@ def test_worker_kill_recovers_well_below_timeout(fast):
         c.get(f"/v1/workflows/{wid}")["tasks"][0]), 15)
     assert time.time() - t0 < 5.0, "requeue after kill must track node_ttl, not timeout_s"
     assert task["lease_owner"] != victim.node_id
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+def test_dead_heartbeat_but_live_renewals_keep_lease(fast, idempotent):
+    """Dual-silence guard (review 3.6): heartbeat and lease renewal run on
+    independent worker threads and renew() does not touch last_heartbeat, so a
+    dead/starved heartbeat thread with renewals still flowing is a LIVE task.
+    Early recovery must not requeue it (idempotent) or push it into
+    NEEDS_RECONCILIATION (non-idempotent) while renewals continue."""
+    c = fast.token("acme", ["submitter", "operator"])
+    node, nc = raw_node(fast, ["echo"])
+    wid = submit(c, idempotent=idempotent)
+    leased = lease(nc)
+    # heartbeat stops here; renewals keep flowing well past node_ttl=1s
+    for _ in range(12):
+        nc.post(f"/v1/tasks/{leased['task_id']}/renew", {"lease_epoch": leased["lease_epoch"]})
+        time.sleep(0.2)
+    assert node_status(fast, node["node_id"]) == "OFFLINE"  # heartbeat silence was seen
+    task = c.get(f"/v1/tasks/{leased['task_id']}")
+    assert task["status"] == "RUNNING" and task["lease_owner"] == node["node_id"]
+    assert task["lease_epoch"] == leased["lease_epoch"] and task["attempts"] == 1
+    # the holder is still the holder: its report completes the workflow
+    nc.post(f"/v1/tasks/{leased['task_id']}/complete",
+            {"lease_epoch": leased["lease_epoch"], "output": {"ok": 1}})
+    assert fast.wait_workflow(c, wid)["status"] == "SUCCEEDED"
+
+
+def test_dual_silence_still_recovers_early_and_counts_metric(fast):
+    """Both signals stale (heartbeat AND last claim/renew) while lease_until is
+    still ~10s in the future: early recovery proceeds and is counted in
+    /metrics as uao_cp_early_recoveries."""
+    import urllib.request
+    c = fast.token("acme", ["submitter", "operator"])
+    node, nc = raw_node(fast, ["echo"])
+    wid = submit(c)
+    leased = lease(nc)
+    now = time.time()
+    db = Database(fast.dsn)
+    with db.tx() as cur:
+        # heartbeat silent for 60s; lease_until=now+10 with timeout_s=30 and
+        # lease_grace=1 (fixture default) means the last claim/renew was at
+        # now+10-30-1 = now-21, i.e. renewal silence too -- but the lease
+        # itself has not expired, so only the early path can recover it.
+        cur.execute("UPDATE nodes SET status='OFFLINE', last_heartbeat=? WHERE node_id=?",
+                    (now - 60, node["node_id"]))
+        cur.execute("UPDATE tasks SET lease_until=? WHERE task_id=?",
+                    (now + 10, leased["task_id"]))
+    good = fast.worker("acme", ["echo"])
+    w = fast.wait_workflow(c, wid, timeout=10)
+    assert w["status"] == "SUCCEEDED" and w["tasks"][0]["lease_owner"] == good.node_id
+    assert w["tasks"][0]["attempts"] == 2
+    total = 0.0
+    for url in fast.urls:
+        body = urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()
+        for line in body.splitlines():
+            if line.startswith("uao_cp_early_recoveries"):
+                total += float(line.rsplit(" ", 1)[1])
+    assert total >= 1, "early recovery must be exported in /metrics"
