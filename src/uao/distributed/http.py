@@ -32,6 +32,10 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-JSON constant {name}")
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-JSON constant {name}")
+
+
 class HTTPError(Exception):
     def __init__(self, status: int, code: str, message: str = ""):
         super().__init__(f"{status} {code}: {message}")
