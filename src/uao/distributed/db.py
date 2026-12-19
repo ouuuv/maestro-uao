@@ -12,6 +12,8 @@ use ``SELECT ... FOR UPDATE`` on the rows they fence on.
 """
 from __future__ import annotations
 
+import importlib
+
 import json
 import os
 import re
@@ -96,7 +98,7 @@ class Database:
         if dsn.startswith(("postgresql://", "postgres://")):
             self.dialect = "postgresql"
             try:
-                import psycopg  # noqa: F401
+                importlib.import_module("psycopg")  # availability probe
             except ImportError as exc:  # pragma: no cover - depends on install
                 raise RuntimeError("PostgreSQL backend needs `pip install maestro-uao[postgres]`") from exc
         else:

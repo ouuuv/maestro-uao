@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from conftest import FIXTURES
-from uao import ErrorCategory, Orchestrator, OrchestratorConfig, RetryPolicy, UAOError, parse_manifest, quick_manifest
+from uao import ErrorCategory, Orchestrator, OrchestratorConfig, RetryPolicy, UAOError, parse_manifest
 from uao.adapters import HumanInbox, guard_url, manifest_from_mcp, redact
 from uao.core.types import LifecycleState
 from uao.importer import Importer
