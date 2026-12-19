@@ -39,6 +39,35 @@ def test_small_load_run_reports_orchestration_separately(tmp_path):
     assert set(step["resources"]) == {"cp-1", "w-0"}
 
 
+soak_spec = importlib.util.spec_from_file_location("uao_soak_bench", ROOT / "benchmarks" / "distributed_soak.py")
+soak = importlib.util.module_from_spec(soak_spec)
+soak_spec.loader.exec_module(soak)
+
+
+def test_soak_slope_and_rss_series():
+    assert soak.slope([0.0, 1.0, 2.0], [10.0, 12.0, 14.0]) == 2.0
+    assert soak.slope([1.0, 1.0], [10.0, 12.0]) is None and soak.slope([1.0], [10.0]) is None
+    samples = [{"t_s": float(t), "rss_mb": {"cp-1": 40.0 + t}} for t in range(30)]
+    r = soak.rss_series(samples, "cp-1", warmup_s=0.0)
+    assert r["n"] == 30 and r["first_mb"] == 40.0 and r["last_mb"] == 69.0
+    assert r["mean_first_third_mb"] < r["mean_middle_third_mb"] < r["mean_last_third_mb"]
+    assert r["slope_mb_per_min"] == 60.0
+
+
+def test_small_soak_run_reports_rss_and_windows(tmp_path):
+    out = tmp_path / "soak.json"
+    rc = soak.main(["--rate", "5", "--duration", "4", "--work-s", "0.05", "--workers", "1",
+                    "--windows", "2", "--warmup-s", "1", "--workdir", str(tmp_path / "w"),
+                    "--pg-dsn", "", "-o", str(out)])
+    doc = json.loads(out.read_text())
+    assert rc == 0 and doc["work_id"] == "UAO-X10-006"
+    assert doc["result"]["statuses"] == {"SUCCEEDED": 20}
+    assert len(doc["windows"]) == 2 and all(w["n"] == 10 for w in doc["windows"])
+    assert set(doc["rss"]) == {"cp-1", "w-0"}
+    assert doc["rss"]["cp-1"]["n"] >= 2 and doc["rss_samples"]
+    assert doc["result"]["orchestration_overhead"]["p50_ms"] >= 0
+
+
 def test_worker_crash_recovery_is_bounded_by_lease_timeout(tmp_path):
     out = tmp_path / "load.json"
     rc = load.main(["--rates", "6", "--duration", "3", "--work-s", "1.0", "--workers", "2", "--task-timeout", "2",

@@ -74,14 +74,26 @@ def test_saga_compensation_in_reverse_order(cluster):
 def test_pause_resume_and_cancel_running(cluster):
     c = cluster.token("acme", ["submitter", "operator"])
     cluster.worker("acme", CAPS)
-    r = c.post("/v1/workflows", wf(t("a"), t("b", deps=["a"])))
+    # Deterministic ordering (UAO-X10-006): with the event-driven scheduler task a is
+    # claimed within milliseconds, so wait until it is RUNNING before pausing instead
+    # of racing the pause against the claim. a then completes while PAUSED, which is
+    # what proves pause blocks any new claim: b must stay PENDING, unleased, until resume.
+    r = c.post("/v1/workflows", wf(t("a", "sleep", input={"seconds": 2}), t("b", deps=["a"])))
+    wait_for(lambda: {x["name"]: x["status"] for x in c.get(f"/v1/workflows/{r['workflow_id']}")["tasks"]}
+             .get("a") == "RUNNING", 10)
     c.post(f"/v1/workflows/{r['workflow_id']}/pause")
-    time.sleep(0.8)
+    w = wait_for(lambda: (lambda w: w if {x["name"]: x["status"] for x in w["tasks"]}.get("a") == "SUCCEEDED"
+                          else None)(c.get(f"/v1/workflows/{r['workflow_id']}")), 15)
+    assert w["status"] == "PAUSED"
+    time.sleep(0.8)  # several scheduler ticks: b would be promoted and claimed if pause did not block it
     w = c.get(f"/v1/workflows/{r['workflow_id']}")
-    assert w["status"] == "PAUSED" and all(x["status"] in ("PENDING", "READY", "SUCCEEDED") for x in w["tasks"])
-    assert any(x["status"] != "SUCCEEDED" for x in w["tasks"])
+    tasks = {x["name"]: x for x in w["tasks"]}
+    assert w["status"] == "PAUSED" and tasks["a"]["status"] == "SUCCEEDED"
+    assert tasks["b"]["status"] == "PENDING" and tasks["b"]["lease_owner"] is None, tasks["b"]
     c.post(f"/v1/workflows/{r['workflow_id']}/resume")
-    assert cluster.wait_workflow(c, r["workflow_id"])["status"] == "SUCCEEDED"
+    w = cluster.wait_workflow(c, r["workflow_id"])
+    assert w["status"] == "SUCCEEDED"
+    assert all(x["status"] == "SUCCEEDED" for x in w["tasks"])
 
     r2 = c.post("/v1/workflows", wf(t("long", "sleep", input={"seconds": 30}, timeout_s=60), t("next", deps=["long"])))
     wait_for(lambda: c.get(f"/v1/workflows/{r2['workflow_id']}")["tasks"][0]["status"] == "RUNNING", 10)
