@@ -11,9 +11,7 @@ Please include: affected version/commit, component (control plane, worker, OT ga
 
 | Version | Supported |
 |---|---|
-| `main` (unreleased) | Yes — fixes land here first |
-| main (unreleased) | Best effort only; no tagged release exists yet and production readiness is not claimed (see docs/BLOCKERS.md) |
-| 0.1.0 | Best effort only (single-process prototype) |
+| `main` (unreleased) | Best effort only; no tagged release exists yet and production readiness is not claimed (see docs/BLOCKERS.md) |
 
 ## Response targets (best effort, maintainers are not a staffed SOC)
 
