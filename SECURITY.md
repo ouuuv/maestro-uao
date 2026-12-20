@@ -12,8 +12,8 @@ Please include: affected version/commit, component (control plane, worker, OT ga
 | Version | Supported |
 |---|---|
 | `main` (unreleased) | Yes — fixes land here first |
-| 0.2.x | Yes, once released |
-| 0.1.0 | Best effort only (single-process prototype; superseded by the distributed runtime) |
+| main (unreleased) | Best effort only; no tagged release exists yet and production readiness is not claimed (see docs/BLOCKERS.md) |
+| 0.1.0 | Best effort only (single-process prototype) |
 
 ## Response targets (best effort, maintainers are not a staffed SOC)
 
@@ -31,7 +31,7 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 
 ## Scope notes
 
-- Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. Secret scanning and push protection are enabled on this repository.
+- Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. GitHub secret scanning / push protection status must be confirmed by the repository owner in repository settings; this document does not claim them. The in-repository supply-chain scan below runs regardless.
 - Imported capabilities are untrusted until they pass the lifecycle gates (Discover → Quarantine → Inspect → Validate → Test in isolation → Approve → Activate).
 
 ## Supply chain

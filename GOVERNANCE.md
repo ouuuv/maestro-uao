@@ -6,7 +6,7 @@
 |---|---|---|
 | Project owner | @uooouy | Vision, scope, releases, acceptance of Work Items as DONE, licence |
 | Architecture owner | @uooouy (until delegated) | ADR acceptance, trust boundaries, OT safety boundary |
-| Maintainers / execution agents | listed in CODEOWNERS | Implementation within accepted ADRs, PR review, CI |
+| Maintainers / execution agents | CODEOWNERS currently lists only @uooouy; no second maintainer is recorded yet | Implementation within accepted ADRs, PR review, CI |
 | Security contact | via private advisories | Vulnerability triage and disclosure |
 
 Execution agents may mark Work Items `IN_PROGRESS`/`IN_REVIEW` with evidence. Only the project owner (or a delegated acceptance approver recorded in `spec/roadmap/status_log.csv`) may mark an item `DONE`.
