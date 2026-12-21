@@ -79,3 +79,33 @@ def test_worker_crash_recovery_is_bounded_by_lease_timeout(tmp_path):
     # lease = timeout_s + 1 s grace; allow scheduler/reaper slack on a loaded single host
     assert all(t["completed_after_s"] <= t["timeout_s"] + 1.0 + 4.0 for t in rec["tasks"])
     assert "w-0" not in step["resources"] or step["resources"]["w-0"]["rss_mb"] is None
+
+
+def test_kill_thread_failure_is_recorded_not_swallowed():
+    """If the kill thread dies (e.g. KeyError: worker already gone), the error is
+    recorded for the kill-step gate instead of vanishing or crashing on killed["at"]."""
+    class FakeDb:
+        def query_one(self, sql, params=()):
+            return {"n": 1}
+
+    class FakeCluster:
+        def kill(self, name):
+            raise KeyError(name)
+
+    killed = {}
+    load.kill_worker_when_running(FakeDb(), FakeCluster(), "node-1", "w-0", killed)
+    assert killed["waited_for_running"] is True
+    assert "at" not in killed
+    assert killed["error"].startswith("KeyError"), killed
+
+    class OkCluster:
+        def __init__(self):
+            self.killed = []
+
+        def kill(self, name):
+            self.killed.append(name)
+
+    pc, killed = OkCluster(), {}
+    load.kill_worker_when_running(FakeDb(), pc, "node-1", "w-0", killed)
+    assert pc.killed == ["w-0"] and killed["waited_for_running"] is True and "at" in killed
+    assert "error" not in killed

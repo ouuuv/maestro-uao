@@ -206,6 +206,35 @@ def recovery(db: Database, node_id: str, killed_at: float) -> dict:
             "recovery_s": round(max(finishes) - killed_at, 3) if finishes else None, "tasks": per_task}
 
 
+def kill_worker_when_running(db: Database, pc: ProcCluster, node_id: str, proc_name: str,
+                             killed: dict, *, wait_s: float = 10.0) -> None:
+    """SIGKILL ``proc_name`` once it holds a RUNNING task; record the outcome in ``killed``.
+
+    Runs in its own thread (drive() calls on_half synchronously, and blocking there
+    stops arrivals, so running tasks drain and no RUNNING task ever appears --
+    waited_for_running=false in CI). Bounded: if no task is running within
+    ``wait_s``, kill anyway and say so. Any failure -- including KeyError if the
+    process is already gone from ``pc.procs`` -- is recorded as ``killed["error"]``
+    instead of dying silently in the thread or surfacing later as a KeyError on
+    ``killed["at"]``; the caller turns it into a failed kill step (nonzero exit).
+    """
+    try:
+        deadline = time.time() + wait_s
+        killed["waited_for_running"] = False
+        while time.time() < deadline:
+            n = db.query_one("SELECT COUNT(*) AS n FROM tasks WHERE lease_owner=? AND status='RUNNING'",
+                             (node_id,))["n"]
+            if n:
+                killed["waited_for_running"] = True
+                break
+            time.sleep(0.02)
+        killed["at"] = time.time()
+        pc.kill(proc_name)
+    except Exception as exc:  # recorded, not swallowed: main() fails the kill step on it
+        killed.pop("at", None)
+        killed["error"] = f"{type(exc).__name__}: {exc}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--rates", default="2,5,10,20", help="comma-separated offered workflow rates (wf/s)")
@@ -245,30 +274,12 @@ def main(argv: list[str] | None = None) -> int:
             step = Step(rate, a.duration)
             killed: dict = {}
 
-            def kill_one() -> None:
-                # Kill only while w-0 actually holds a lease, so orphaned_tasks >= 1 is
-                # deterministic rather than a race against task completion (UAO-X10-008).
-                # Runs in its own thread: drive() calls on_half synchronously, and
-                # blocking there stops arrivals, so running tasks drain and no
-                # RUNNING task ever appears (waited_for_running=false in CI).
-                # Bounded: if no task is running within 10 s, kill anyway and say so.
-                deadline = time.time() + 10.0
-                killed["waited_for_running"] = False
-                while time.time() < deadline:
-                    n = db.query_one("SELECT COUNT(*) AS n FROM tasks WHERE lease_owner=? AND status='RUNNING'",
-                                     (nodes[0],))["n"]
-                    if n:
-                        killed["waited_for_running"] = True
-                        break
-                    time.sleep(0.02)
-                killed["at"] = time.time()
-                pc.kill("w-0")
-
             kill_thread: threading.Thread | None = None
 
             def start_kill() -> None:
                 nonlocal kill_thread
-                kill_thread = threading.Thread(target=kill_one, daemon=True)
+                kill_thread = threading.Thread(
+                    target=kill_worker_when_running, args=(db, pc, nodes[0], "w-0", killed), daemon=True)
                 kill_thread.start()
 
             before = {n: proc_stats(p.pid) for n, p in pc.procs.items()}
@@ -277,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
               task_timeout=a.task_timeout)
             if kill_thread is not None:
                 kill_thread.join(timeout=15.0)
+                if kill_thread.is_alive():
+                    killed.setdefault("error", "kill thread did not finish within 15 s")
             res = analyse(db, step, a.work_s, a.drain_timeout)
             wall = time.time() - t_wall
             after = {n: proc_stats(p.pid) for n, p in pc.procs.items()}
@@ -284,11 +297,19 @@ def main(argv: list[str] | None = None) -> int:
                                     if after[n]["cpu_s"] is not None and before[n]["cpu_s"] is not None else None,
                                     "rss_mb": after[n]["rss_mb"]} for n in pc.procs}
             if killed:
-                res["recovery"] = recovery(db, nodes[0], killed["at"])
+                if "at" in killed:
+                    res["recovery"] = recovery(db, nodes[0], killed["at"])
+                    # keep capacity constant for later steps: replace the killed worker
+                    pc.start_worker("w-0r", "bench", ["sleep", "echo"], concurrency=a.concurrency)
+                    res["replacement_worker"] = "w-0r"
+                else:
+                    # The kill thread died before recording a kill time (its error is in
+                    # killed["error"]); report that instead of KeyError on killed["at"].
+                    res["recovery"] = {"killed_node": nodes[0], "orphaned_tasks": 0,
+                                       "recovered_tasks": 0, "recovery_s": None, "tasks": []}
                 res["recovery"]["waited_for_running"] = killed.get("waited_for_running", False)
-                # keep capacity constant for later steps: replace the killed worker with a fresh node
-                pc.start_worker("w-0r", "bench", ["sleep", "echo"], concurrency=a.concurrency)
-                res["replacement_worker"] = "w-0r"
+                if killed.get("error"):
+                    res["recovery"]["kill_error"] = killed["error"]
             out["steps"].append(res)
             brief = {k: res[k] for k in ("offered_rate_wf_s", "submitted", "statuses", "throughput_wf_s")}
             brief["e2e_p50/p95/p99_ms"] = [res["e2e"].get(x) for x in ("p50_ms", "p95_ms", "p99_ms")]
@@ -307,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     # about recovery; fail loudly instead of reporting green (UAO-X10-008).
     for s in out["steps"]:
         rec = s.get("recovery")
-        if rec is not None and not (rec.get("waited_for_running") and rec.get("orphaned_tasks", 0) >= 1):
+        if rec is not None and not (rec.get("waited_for_running") and rec.get("orphaned_tasks", 0) >= 1
+                                    and not rec.get("kill_error")):
             print(json.dumps({"kill_step_failed": rec}), flush=True)
             failed += 1
     return 1 if failed else 0

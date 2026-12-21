@@ -40,12 +40,30 @@ claims, so the count is exact. On PostgreSQL the candidate rows are locked
 different tasks concurrently can both observe `cap_running = 0` at limit 1 and
 both grant, producing peak 2. The same race applied to `max_running_tasks`.
 
-Fix: on PostgreSQL, take `pg_advisory_xact_lock(hashtext('uao-claim:<tenant>'))`
-for every candidate tenant (sorted, so multi-tenant claims cannot deadlock)
-before the quota counts. The lock is transaction-scoped and released on commit.
-SQLite is unchanged. Local verification cannot exercise this (no PostgreSQL);
-the parametrized `test_cost_budget_and_capability_concurrency` on the
-`distributed-postgres` CI job is the gate, and the fix must be judged there.
+Fix: on PostgreSQL, take a per-tenant advisory transaction lock before the
+quota counts. Lock keys are 64-bit hashes (`hashtextextended('uao-claim:<tenant>', 0)`)
+taken in sorted KEY order, not sorted tenant order: hash order need not match
+tenant order, so tenant-sorted acquisition of 32-bit `hashtext` keys could still
+deadlock two multi-tenant claims whose hash orders disagree, and a hash
+collision between two tenants makes their claims serialize unnecessarily
+(it cannot grant past a quota: counts are re-read after the lock is held).
+Sorted-key acquisition gives one global order for the actual lock keys, so
+claim locks cannot deadlock each other. The lock is transaction-scoped and
+released on commit. SQLite is unchanged (`BEGIN IMMEDIATE` already serializes).
+
+Deterministic A/B (2026-12-21, review conditions): candidate rows are locked
+`FOR UPDATE SKIP LOCKED`, so overlapping candidate sets cannot overshoot; the
+race needs disjoint sets, e.g. task 2 promoted to READY after claim A locked
+task 1. `test_concurrent_claims_cannot_overshoot_capability_cap`
+(tests/distributed/test_limits.py, `pg_dsn` fixture) stages exactly that:
+claim A is parked after granting task 1 inside its transaction, before commit;
+task 2 is submitted and promoted; claim B starts. Locally on a real
+PostgreSQL 16.2 server (isolated venv, single host): with the advisory lock
+disabled (`if False` arm) B granted task 2 while A was uncommitted --
+granted 2, RUNNING 2 at cap 1, test failed as designed; with the lock, B
+blocked until A committed, then counted 1 and granted nothing -- granted 1,
+RUNNING 1, test passed. The same test runs in the `distributed-postgres` CI
+job, which remains the gate on the pushed head.
 
 ### test_worker_kill9 — test race (likely)
 
@@ -96,8 +114,38 @@ success proves `waited_for_running: true` and `orphaned_tasks >= 1` on both,
 since either failing now exits nonzero. Full checks 20/20 (pull_request run
 50534530074, CodeQL run 50534530077), including distributed-postgres.
 
-## After the fix
+## After the fix — repetition evidence (copied into the repository 2026-12-21)
 
-Repetition counts are recorded in the cycle report
-(`X10_008_DIAGNOSIS_2026-12-19.md` in the goal workspace). PostgreSQL
-verification of the claim-lock fix remains CI-gated and is **not** claimed here.
+Local repetition after the fix (Python 3.12.3, isolated venv, SQLite, single host):
+
+| Test | Sequential | Parallel stress |
+|---|---|---|
+| test_limits concurrency (SQLite) | 10/10 passed | — |
+| test_worker_kill9 | 10/10 passed | 3/3 passed |
+| test_worker_crash_recovery | 10/10 passed | 3/3 passed |
+
+Full suite at that point: 290 passed, 18 skipped; roadmap/traceability/
+status-log checks clean.
+
+## Kill-gate success rate (2026-12-21, review conditions)
+
+The non-blocking kill gate (`kill_worker_when_running` thread +
+`waited_for_running` + nonzero exit on `waited_for_running: false`,
+`orphaned_tasks: 0`, or a recorded `kill_error`) was measured at CI parameters
+(`--rates 10 --duration 8 --work-s 0.05 --task-timeout 5 --kill-worker-step 1`,
+2 workers x 8 concurrency), 10 runs per backend, single host, isolated venv,
+Python 3.12.3; PostgreSQL 16.2 local server. Success = exit 0 AND
+`waited_for_running: true` AND `orphaned_tasks >= 1` AND no `kill_error`.
+
+- SQLite: **10/10** (orphaned 1-2, recovered = orphaned, recovery_s 6.18-6.44)
+- PostgreSQL: **10/10** (orphaned 1-2, recovered = orphaned, recovery_s 6.21-6.39)
+
+Raw per-run numbers: `kill-gate-runs.json` beside this file. This is a
+single-host measurement; it does not prove multi-host behaviour.
+
+Kill-thread failure handling: `kill_worker_when_running` records any exception
+(including `KeyError` if the worker is already gone from `pc.procs`) as
+`killed["error"]`, surfaced as `recovery.kill_error` in the step output and a
+nonzero bench exit, instead of dying silently in the thread or crashing later
+on `killed["at"]`. Covered by `test_kill_thread_failure_is_recorded_not_swallowed`
+(tests/test_load_bench.py).

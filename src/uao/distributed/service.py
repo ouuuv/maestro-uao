@@ -625,9 +625,18 @@ class Service:
                 # SELECTs, so two concurrent claims could both observe cap_running below
                 # max_running_per_capability and overshoot it (peak == 2 at limit 1,
                 # UAO-X10-008). SQLite needs no lock: BEGIN IMMEDIATE already serializes.
-                # Sorted tenant order keeps multi-tenant claims deadlock-free.
-                for ten in sorted({cand["tenant_id"] for cand in cands}):
-                    c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"uao-claim:{ten}",))
+                # Lock keys are 64-bit hashes (hashtextextended), taken in sorted KEY
+                # order -- not sorted tenant order: hash order need not match tenant
+                # order, so tenant-sorted acquisition could still deadlock two
+                # multi-tenant claims whose hash orders disagree. A hash collision
+                # between two tenants only makes their claims serialize unnecessarily;
+                # it cannot grant past a quota, because the counts are re-read after
+                # the lock is held.
+                keys = sorted({c.execute("SELECT hashtextextended(?, 0) AS k",
+                                          (f"uao-claim:{ten}",)).one()["k"]
+                               for ten in {cand["tenant_id"] for cand in cands}})
+                for key in keys:
+                    c.execute("SELECT pg_advisory_xact_lock(?)", (key,))
             running_by_tenant: dict[str, int] = {}
             for cand in cands:
                 if len(out) >= room:
