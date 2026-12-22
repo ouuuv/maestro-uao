@@ -132,6 +132,7 @@ class _HTTPBase(Connector):
         def do() -> Any:
             last_err: Exception | None = None
             for ip in pinned:  # connect to the checked IP only: no re-resolution
+                sent = False
                 try:
                     # The socket is dialled and TLS-wrapped manually below
                     # (pinned IP, SNI/cert check against `host`), so the
@@ -144,6 +145,10 @@ class _HTTPBase(Connector):
                     if u.scheme == "https":
                         sock = _tls_context().wrap_socket(sock, server_hostname=host)
                     conn.sock = sock
+                    # From here the request may reach the server: a failure
+                    # after this point has an unknown outcome, not a
+                    # provably-not-run one.
+                    sent = True
                     conn.request(method, path, body=data, headers=headers)
                     resp = conn.getresponse()
                     raw = resp.read(max_out + 1)
@@ -159,8 +164,20 @@ class _HTTPBase(Connector):
                                    redact(f"TLS verification failed: {e}"),
                                    retryable=False) from e
                 except ssl.SSLError as e:
-                    # Other TLS failures (handshake, protocol) may be
-                    # transient; they are not a verification signal.
+                    if sent:
+                        # Post-send TLS failure: the effect may already
+                        # have happened. Resilience retries
+                        # TRANSIENT_UNAVAILABLE even for non-idempotent
+                        # operations and there is no idempotency key, so
+                        # this must not be classified retryable.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"TLS failure after request sent; "
+                                   f"outcome unknown: {e}"),
+                            code="tls_outcome_unknown", retryable=False) from e
+                    # Handshake-phase TLS failures (before anything was
+                    # sent) may be transient; they are not a verification
+                    # signal and the operation provably did not run.
                     raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
                                    redact(f"TLS handshake failed: {e}")) from e
                 except (OSError, http.client.HTTPException) as e:

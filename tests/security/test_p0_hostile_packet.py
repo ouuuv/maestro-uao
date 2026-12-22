@@ -307,8 +307,96 @@ def test_bwrap_isolation_refuses_when_env_stripper_missing(monkeypatch):
     real_exists = proc_mod.os.path.exists
     monkeypatch.setattr(proc_mod.os.path, "exists",
                         lambda p: False if p.endswith("/env") else real_exists(p))
+    real_isfile = proc_mod.os.path.isfile
+    monkeypatch.setattr(proc_mod.os.path, "isfile",
+                        lambda p: False if p.endswith("/env") else real_isfile(p))
     with pytest.raises(UAOError) as e:
         proc_mod._isolate(["/usr/bin/python3", "/tmp/tool.py"],
                           {"PATH": "/usr/bin:/bin"})
     assert e.value.category is ErrorCategory.SECURITY_BLOCK
     assert e.value.retryable is False
+
+
+# ------------------------------------------------- M1/L1/L2 (Kas 2026-12-22)
+def test_find_env_prefers_system_env_over_path_lookup(tmp_path, monkeypatch):
+    """M1: a planted ``env`` at the front of the server PATH must not become
+    the program exec'd inside bwrap ahead of the digest-pinned command."""
+    import os as os_mod
+
+    import uao.adapters.process as proc_mod
+
+    system = [p for p in ("/usr/bin/env", "/bin/env")
+              if os_mod.path.isfile(p) and os_mod.access(p, os_mod.X_OK)]
+    if not system:
+        pytest.skip("no system env binary; PATH fallback is the only route")
+    planted = tmp_path / "env"
+    planted.write_text("#!/bin/sh\nexec \"$@\"\n")
+    planted.chmod(0o755)
+    monkeypatch.setattr(proc_mod.shutil, "which", lambda name: str(planted))
+    found = proc_mod._find_env()
+    assert found == os_mod.path.realpath(system[0])
+    assert found != os_mod.path.realpath(str(planted))
+
+
+def test_find_env_rejects_directory_candidate(tmp_path, monkeypatch):
+    """L1: X_OK passes on a directory; only a regular file may be exec'd."""
+    import uao.adapters.process as proc_mod
+
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    monkeypatch.setattr(proc_mod.shutil, "which", lambda name: str(env_dir))
+    real_isfile = proc_mod.os.path.isfile
+    monkeypatch.setattr(proc_mod.os.path, "isfile",
+                        lambda p: False if p in ("/usr/bin/env", "/bin/env")
+                        else real_isfile(p))
+    assert proc_mod._find_env() is None
+
+
+async def test_ssl_error_after_request_sent_is_not_retryable(monkeypatch):
+    """L2: an SSLError after the request was sent has an unknown outcome;
+    retrying it (resilience retries TRANSIENT even for non-idempotent ops,
+    and there is no idempotency key) could duplicate the effect."""
+    import ssl as ssl_mod
+
+    import uao.adapters.http as http_mod
+    from uao.adapters.http import HTTPJSONConnector
+    from uao.core.types import ErrorCategory
+
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+
+    class FakeSock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            pass
+
+        def close(self):
+            pass
+
+    class Ctx:
+        def wrap_socket(self, sock, server_hostname=None):
+            return sock  # handshake succeeds
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+            self.sent = False
+
+        def request(self, method, path, body=None, headers=None):
+            self.sent = True  # request bytes go out
+
+        def getresponse(self):
+            raise ssl_mod.SSLError("record layer failure after send")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http_mod.socket, "socket", lambda *a, **k: FakeSock())
+    monkeypatch.setattr(http_mod, "_tls_context", lambda: Ctx())
+    monkeypatch.setattr(http_mod.http.client, "HTTPConnection", FakeConn)
+    man = _manifest("tls3.tool", "http-json", endpoint="https://example.com")
+    with pytest.raises(UAOError) as e:
+        await HTTPJSONConnector(man).invoke("run", {}, _ctx())
+    assert e.value.retryable is False
+    assert e.value.category is not ErrorCategory.TRANSIENT_UNAVAILABLE
