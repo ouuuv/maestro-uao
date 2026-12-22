@@ -162,7 +162,27 @@ class _HTTPBase(Connector):
                         pass
                     break
                 except (socket.timeout, TimeoutError) as e:
-                    raise UAOError(ErrorCategory.TIMEOUT, "HTTP request timed out") from e
+                    if sent:
+                        # State 2 of 3, timeout form: the request went
+                        # out and no complete response arrived, so the
+                        # outcome is unknown. TIMEOUT defaults to
+                        # retryable=True, which would invite a caller
+                        # trusting that field to repeat a non-idempotent
+                        # operation; neither re-send to the next pinned
+                        # IP nor classify retryable.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"request timed out after being sent; "
+                                   f"outcome unknown: {e}"),
+                            code="outcome_unknown", retryable=False) from e
+                    # State 1 of 3, timeout form: connect/handshake
+                    # timed out before anything was sent, so the
+                    # operation provably did not run and the next
+                    # pinned IP is the correct transition. If every IP
+                    # times out pre-send, the total failure below is
+                    # TRANSIENT_UNAVAILABLE like other state-1 failures.
+                    last_err = e
+                    continue
                 except ssl.SSLCertVerificationError as e:
                     # Certificate verification failure is a security
                     # signal, not a transient outage: never retry it.

@@ -545,3 +545,80 @@ async def test_os_error_before_send_moves_to_next_ip(monkeypatch):
     man = _manifest("m1c.tool", "http-json", endpoint="http://example.com")
     assert await HTTPJSONConnector(man).invoke("run", {}, _ctx()) == {"ok": True}
     assert attempts == ["/run"]
+
+
+# ------------------------------------------------- M-2 (Kas 2026-12-22)
+async def test_timeout_after_request_sent_is_unknown_not_retried(monkeypatch):
+    """M-2 state 2: a timeout after the request went out (during
+    getresponse/read) has an unknown outcome like any other post-send
+    failure: no re-send to the next pinned IP, and not TIMEOUT with
+    retryable=True for a caller trusting the retryable field alone."""
+    from uao.adapters.http import HTTPJSONConnector
+    from uao.core.types import ErrorCategory
+
+    attempts = []
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            attempts.append(path)  # request bytes go out
+
+        def getresponse(self):
+            raise socket.timeout("timed out waiting for response")
+
+        def close(self):
+            pass
+
+    _fake_http(monkeypatch, ["93.184.216.34", "93.184.216.35"], FakeConn)
+    man = _manifest("m2.tool", "http-json", endpoint="http://example.com")
+    with pytest.raises(UAOError) as e:
+        await HTTPJSONConnector(man).invoke("run", {}, _ctx())
+    assert attempts == ["/run"]  # exactly one send, no next-IP resend
+    assert e.value.category is ErrorCategory.UNKNOWN
+    assert e.value.retryable is False
+
+
+async def test_timeout_before_send_moves_to_next_ip(monkeypatch):
+    """M-2 state 1: a connect/handshake timeout before anything was sent
+    provably did not run, so the next pinned IP is the correct transition
+    (not an immediate TIMEOUT resilience will not retry)."""
+    from uao.adapters.http import HTTPJSONConnector
+
+    attempts = []
+
+    class FlakySock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            if addr[0] == "93.184.216.34":
+                raise socket.timeout("connect timed out before send")
+
+        def close(self):
+            pass
+
+    class FakeResp:
+        status = 200
+
+        def read(self, n):
+            return b'{"ok": true}'
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            attempts.append(path)
+
+        def getresponse(self):
+            return FakeResp()
+
+        def close(self):
+            pass
+
+    _fake_http(monkeypatch, ["93.184.216.34", "93.184.216.35"], FakeConn, FlakySock)
+    man = _manifest("m2b.tool", "http-json", endpoint="http://example.com")
+    assert await HTTPJSONConnector(man).invoke("run", {}, _ctx()) == {"ok": True}
+    assert attempts == ["/run"]
