@@ -85,7 +85,7 @@ def _orch(args: argparse.Namespace) -> Orchestrator:
 async def _serve(args: argparse.Namespace) -> None:
     from .api.server import APIServer
     orch = _orch(args)
-    srv = APIServer(orch, args.host, args.port)
+    srv = APIServer(orch, args.host, args.port, allow_anonymous=args.allow_anonymous)
     await srv.start()
     print(f"maestro-uao listening on http://{srv.host}:{srv.port}", file=sys.stderr)
 
@@ -142,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--db")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8700)
+    s.add_argument("--allow-anonymous", action="store_true",
+                   help="explicitly allow anonymous API access on a non-loopback host")
     r = sub.add_parser("run")
     r.add_argument("plan")
     r.add_argument("--fleet")
@@ -166,7 +168,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"valid": True, "key": m.key, "digest": m.digest}))
             return 0
         if args.cmd == "serve":
-            asyncio.run(_serve(args))
+            try:
+                asyncio.run(_serve(args))
+            except ValueError as e:  # e.g. non-loopback bind without tokens (C-001)
+                print(json.dumps({"error": str(e)}), file=sys.stderr)
+                return 2
             return 0
         if args.cmd == "run":
             return asyncio.run(_run(args))
