@@ -196,7 +196,9 @@ def _isolate(cmd: list[str], env: dict[str, str]) -> list[str]:
                 wrapped += ["--ro-bind", target, target]
             else:
                 wrapped += ["--ro-bind", path, path]
-    return wrapped + ["--"] + cmd
+    # bwrap's --chdir injects PWD into the cleared environment; strip it
+    # at exec time so the child env is exactly the allow-listed set.
+    return wrapped + ["--", "/usr/bin/env", "-u", "PWD"] + cmd
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:

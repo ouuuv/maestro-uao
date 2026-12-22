@@ -10,7 +10,7 @@ import socket
 import pytest
 
 from uao import EventLog, Orchestrator, parse_manifest
-from uao.adapters.http import guard_url
+from uao.adapters.http import _tls_context, guard_url
 from uao.adapters.process import ProcessConnector
 from uao.api import APIServer
 from uao.core.events import Event
@@ -169,6 +169,13 @@ def test_allow_private_still_blocks_metadata_ipv4_mapped(monkeypatch):
         guard_url("http://alias.example/latest", {"allow_private": True})
 
 
+def test_tls_context_requires_tls12_or_newer():
+    import ssl
+    ctx = _tls_context()
+    assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
+    assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+
+
 # ---------------------------------------------------------------- P0-3
 def _req(digest):
     r = PolicyRequest("t", "alice", "cap@1.0.0", "cap", "run", RiskClass.HIGH, "tool")
@@ -195,3 +202,54 @@ def test_empty_digest_approval_authorizes_nothing_and_grant_is_single_use():
     pe.decide_approval(appr.id, "bob", True)
     assert pe.evaluate(_req("sha256:aaa"), "task1").allowed
     assert not pe.evaluate(_req("sha256:aaa"), "task1").allowed  # consumed
+
+
+# ------------------------------------------------- CI red on b7a5d66
+async def test_ssl_error_is_security_block_not_transient(monkeypatch):
+    """Cert/TLS failure is a security signal, not a retryable outage."""
+    import ssl as ssl_mod
+
+    import uao.adapters.http as http_mod
+    from uao.adapters.http import HTTPJSONConnector
+    from uao.core.types import ErrorCategory
+
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+
+    class FakeSock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            pass
+
+        def close(self):
+            pass
+
+    class BadCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            raise ssl_mod.SSLCertVerificationError("certificate verify failed")
+
+    monkeypatch.setattr(http_mod.socket, "socket", lambda *a, **k: FakeSock())
+    monkeypatch.setattr(http_mod, "_tls_context", lambda: BadCtx())
+    man = _manifest("tls.tool", "http-json", endpoint="https://example.com")
+    with pytest.raises(UAOError) as e:
+        await HTTPJSONConnector(man).invoke("run", {}, _ctx())
+    assert e.value.category is ErrorCategory.SECURITY_BLOCK
+    assert e.value.retryable is False
+
+
+def test_bwrap_isolation_strips_pwd_added_by_chdir(monkeypatch):
+    """bwrap --clearenv --chdir injects PWD; the child env must stay exact."""
+    import uao.adapters.process as proc_mod
+
+    monkeypatch.setattr(proc_mod.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(proc_mod, "_bwrap_usable", lambda b: True)
+    wrapped = proc_mod._isolate(["/usr/bin/python3", "/tmp/tool.py"],
+                                {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    assert "--clearenv" in wrapped
+    assert "--setenv" in wrapped and "PWD" not in [
+        wrapped[i + 1] for i, a in enumerate(wrapped) if a == "--setenv"]
+    # PWD is stripped at exec time, after bwrap's --chdir sets it
+    sep = wrapped.index("--")
+    assert wrapped[sep + 1:sep + 4] == ["/usr/bin/env", "-u", "PWD"]
+    assert wrapped[sep + 4:] == ["/usr/bin/python3", "/tmp/tool.py"]

@@ -13,9 +13,7 @@ import ipaddress
 import ssl
 import json
 import socket
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
 from ..core.types import ErrorCategory, InvocationContext, UAOError, Usage, new_id
@@ -96,13 +94,17 @@ def _category_for_status(code: int) -> ErrorCategory:
     return ErrorCategory.UNKNOWN
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects: a 30x must never bounce a guarded request to an
-    unguarded target (C-005). Callers see the 30x as an HTTP error."""
+def _tls_context() -> ssl.SSLContext:
+    """Default verifying context with TLS 1.2 as the explicit floor.
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise UAOError(ErrorCategory.SECURITY_BLOCK,
-                       f"redirect to {newurl!r} refused (SSRF guard)", retryable=False)
+    ``ssl.create_default_context()`` alone leaves the minimum version to
+    the interpreter/OpenSSL defaults; pinning it here keeps TLSv1/1.1
+    refused on every supported Python and is what CodeQL's
+    ``py/insecure-protocol`` check requires to see.
+    """
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
 
 
 class _HTTPBase(Connector):
@@ -131,18 +133,16 @@ class _HTTPBase(Connector):
             last_err: Exception | None = None
             for ip in pinned:  # connect to the checked IP only: no re-resolution
                 try:
-                    if u.scheme == "https":
-                        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-                            host, port, timeout=timeout, context=ssl.create_default_context())
-                    else:
-                        conn = http.client.HTTPConnection(host, port, timeout=timeout)
-                    # Dial the pinned IP; TLS SNI/cert check still use `host`.
+                    # The socket is dialled and TLS-wrapped manually below
+                    # (pinned IP, SNI/cert check against `host`), so the
+                    # connection object itself needs no context.
+                    conn = http.client.HTTPConnection(host, port, timeout=timeout)
                     family = socket.AF_INET6 if ":" in ip else socket.AF_INET
                     sock = socket.socket(family, socket.SOCK_STREAM)
                     sock.settimeout(timeout)
                     sock.connect((ip, port))
                     if u.scheme == "https":
-                        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                        sock = _tls_context().wrap_socket(sock, server_hostname=host)
                     conn.sock = sock
                     conn.request(method, path, body=data, headers=headers)
                     resp = conn.getresponse()
@@ -152,7 +152,13 @@ class _HTTPBase(Connector):
                     break
                 except (socket.timeout, TimeoutError) as e:
                     raise UAOError(ErrorCategory.TIMEOUT, "HTTP request timed out") from e
-                except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+                except ssl.SSLError as e:
+                    # Certificate/TLS failure is a security signal, not a
+                    # transient outage: never retry it as one.
+                    raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                   redact(f"TLS verification failed: {e}"),
+                                   retryable=False) from e
+                except (OSError, http.client.HTTPException) as e:
                     last_err = e
                     continue
             else:
