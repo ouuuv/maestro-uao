@@ -33,6 +33,9 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 
 - Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. Secret scanning and push protection are enabled on this repository.
 - Imported capabilities are untrusted until they pass the lifecycle gates (Discover → Quarantine → Inspect → Validate → Test in isolation → Approve → Activate).
+- The API refuses to bind a non-loopback host without `UAO_API_TOKENS` unless `--allow-anonymous` is passed explicitly; loopback without tokens is anonymous local access with a warning.
+- Process capabilities (`process-json-stdio`) require inspection evidence, an approver different from the registrar with a recorded approval reference, and an allow-listed entrypoint command (`UAO_PROCESS_COMMAND_ALLOWLIST` extends the default Python-script form).
+- The event log is an internal hash chain; it is HMAC-SHA256 only when `UAO_EVENT_HMAC_KEY` is set with a key managed outside the database. Without a key it detects naive edits only and is not a tamper-proof audit log.
 
 ## Supply chain
 

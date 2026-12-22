@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import os
 import json
 import re
 import sys
@@ -80,7 +81,8 @@ class CapabilityRecord:
     """Hot-index record. Deliberately tiny: ~10 pointer-sized fields."""
 
     __slots__ = ("key", "capability_id", "version", "kind", "state", "risk", "tags", "ops",
-                 "revision", "owner", "protocol", "cost", "weight", "health", "tenants")
+                 "revision", "owner", "protocol", "cost", "weight", "health", "tenants",
+                 "registered_by", "evidence_ref", "approval_ref")
 
     def __init__(self, m: Manifest):
         self.key = _intern(m.key)
@@ -99,6 +101,9 @@ class CapabilityRecord:
         self.health: HealthStats | None = None
         tenants = m.permissions.get("tenants") if m.permissions else None
         self.tenants = frozenset(tenants) if tenants else None  # None == all tenants
+        self.registered_by = ""
+        self.evidence_ref = ""
+        self.approval_ref = ""
 
     def stats(self) -> HealthStats:
         if self.health is None:
@@ -110,6 +115,8 @@ class CapabilityRecord:
                 "kind": self.kind.value, "state": self.state.value, "risk_class": self.risk.value,
                 "tags": sorted(self.tags), "operations": list(self.ops), "revision": self.revision,
                 "owner": self.owner, "protocol": self.protocol, "cost_per_call": self.cost,
+                "registered_by": self.registered_by, "evidence_ref": self.evidence_ref,
+                "approval_ref": self.approval_ref,
                 "health": self.health.to_dict() if self.health else None}
 
 
@@ -210,6 +217,28 @@ class Candidate:
         return {"key": self.record.key, "score": round(self.score, 6), "reasons": self.reasons}
 
 
+PROCESS_PROTOCOLS = ("process-json-stdio", "cli-json")
+
+
+def process_command_allowed(command: Any) -> bool:
+    """Allow-list for process entrypoints (C-002/C-003).
+
+    Default: the platform Python interpreter (``{python}``) running a
+    script file -- no ``-c``/``-m`` free-form code, no shells. Operators
+    may extend the list with exact argv[0] paths in
+    ``UAO_PROCESS_COMMAND_ALLOWLIST`` (comma-separated), accepting that
+    risk explicitly. A signed-manifest path can replace this later.
+    """
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) for c in command):
+        return False
+    extra = {p.strip() for p in os.environ.get("UAO_PROCESS_COMMAND_ALLOWLIST", "").split(",") if p.strip()}
+    if command[0] in extra:
+        return True
+    if command[0] in ("{python}", sys.executable):
+        return len(command) >= 2 and not command[1].startswith("-")
+    return False
+
+
 class CapabilityRegistry:
     """Source of truth for capability identity, version, lifecycle and health."""
 
@@ -245,6 +274,7 @@ class CapabilityRegistry:
                                "(versions are immutable; publish a new version)",
                                code="duplicate_capability", retryable=False)
             rec = CapabilityRecord(m)
+            rec.registered_by = actor
             self.manifests.put(m)
             self._records[rec.key] = rec
             cur = self._by_id.get(rec.capability_id)
@@ -266,7 +296,8 @@ class CapabilityRegistry:
                              data={"digest": m.digest, "kind": rec.kind.value})
         if activate:
             for st in ACTIVATION_PATH:
-                self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit)
+                self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit,
+                                trusted=True)
         return rec
 
     def register_many(self, manifests: Iterable[Manifest], *, activate: bool = True,
@@ -285,7 +316,9 @@ class CapabilityRegistry:
         return n
 
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
-                   expected_revision: int | None = None, emit: bool = True) -> CapabilityRecord:
+                   expected_revision: int | None = None, emit: bool = True,
+                   evidence_ref: str | None = None, approval_ref: str | None = None,
+                   trusted: bool = False) -> CapabilityRecord:
         with self._lock:
             rec = self.get(key)
             if expected_revision is not None and rec.revision != expected_revision:
@@ -294,6 +327,32 @@ class CapabilityRegistry:
                                f"found {rec.revision}", code="revision_conflict")
             src = rec.state
             check_capability_transition(src, to)
+            if rec.protocol in PROCESS_PROTOCOLS and not trusted:
+                # Lifecycle triple (C-002/C-003): inspection evidence,
+                # approver != registrar with a recorded approval reference,
+                # and an allow-listed entrypoint command.
+                if evidence_ref:
+                    rec.evidence_ref = evidence_ref
+                if approval_ref:
+                    rec.approval_ref = approval_ref
+                if to is LifecycleState.TESTED and not rec.evidence_ref:
+                    raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                   "process capability requires inspection evidence_ref before TESTED",
+                                   code="evidence_required", retryable=False)
+                if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE):
+                    if actor == rec.registered_by:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "registrar cannot approve/activate their own process capability",
+                                       code="self_approval", retryable=False)
+                    if not rec.evidence_ref or not rec.approval_ref:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "process capability requires evidence_ref and approval_ref",
+                                       code="approval_ref_required", retryable=False)
+                    cmd = (self.manifests.get(key).entrypoint or {}).get("command")
+                    if not process_command_allowed(cmd):
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "entrypoint.command is not allow-listed",
+                                       code="command_not_allowlisted", retryable=False)
             rec.state = to
             rec.revision += 1
             if to is LifecycleState.ACTIVE:

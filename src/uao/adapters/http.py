@@ -66,6 +66,15 @@ def _category_for_status(code: int) -> ErrorCategory:
     return ErrorCategory.UNKNOWN
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: a 30x must never bounce a guarded request to an
+    unguarded target (C-005). Callers see the 30x as an HTTP error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                       f"redirect to {newurl!r} refused (SSRF guard)", retryable=False)
+
+
 class _HTTPBase(Connector):
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json",
@@ -84,7 +93,8 @@ class _HTTPBase(Connector):
 
         def do() -> Any:
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=timeout) as resp:
                     raw = resp.read(max_out + 1)
             except urllib.error.HTTPError as e:
                 snippet = redact(e.read(500).decode(errors="replace"))

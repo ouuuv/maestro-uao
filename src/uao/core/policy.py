@@ -49,6 +49,7 @@ class PolicyRequest:
     permissions: dict[str, Any] = field(default_factory=dict)
     workspace: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
+    input_digest: str = ""
 
 
 @dataclass(slots=True)
@@ -85,6 +86,7 @@ class Approval:
     expires_at: float | None = None
     scope_task: str | None = None
     created_at: float = field(default_factory=time.time)
+    input_digest: str = ""
 
     def valid_for(self, req: PolicyRequest, task_id: str | None) -> bool:
         if self.status != "GRANTED":
@@ -94,6 +96,8 @@ class Approval:
             return False
         if self.scope_task and self.scope_task != task_id:
             return False
+        if self.input_digest and self.input_digest != req.input_digest:
+            return False  # approval is bound to the exact input it was granted for (C-007)
         return (self.tenant == req.tenant and self.operation in (req.operation, "*")
                 and fnmatch.fnmatchcase(req.capability_key, self.capability_key))
 
@@ -182,10 +186,11 @@ class PolicyEngine:
     def request_approval(self, req: PolicyRequest, reason: str, task_id: str | None = None) -> Approval:
         for a in self._approvals.values():
             if (a.status == "PENDING" and a.tenant == req.tenant and a.capability_key == req.capability_key
-                    and a.operation == req.operation and a.scope_task == task_id):
+                    and a.operation == req.operation and a.scope_task == task_id
+                    and a.input_digest == req.input_digest):
                 return a  # no duplicate approval requests
         a = Approval(new_id("apr_"), req.tenant, req.capability_key, req.operation, req.actor, reason,
-                     scope_task=task_id)
+                     scope_task=task_id, input_digest=req.input_digest)
         self._approvals[a.id] = a
         return a
 

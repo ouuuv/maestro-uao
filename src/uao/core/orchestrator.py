@@ -234,8 +234,13 @@ class Orchestrator:
             return fail(UAOError(ErrorCategory.UNSUPPORTED_OPERATION,
                                  f"{rec.key} has no operation {operation!r}", retryable=False))
         # ---- policy (outside the model, cannot be overridden by context)
+        import hashlib as _hashlib
+        import json as _json
+        _digest = "sha256:" + _hashlib.sha256(_json.dumps(
+            {"capability": rec.key, "operation": operation, "input": input},
+            sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         preq = PolicyRequest(tenant, actor, rec.key, rec.capability_id, operation, rec.risk, rec.kind.value,
-                             manifest.permissions)
+                             manifest.permissions, input_digest=_digest)
         decision = self.policy.evaluate(preq, task_id)
         prov["policy_version"] = decision.policy_version
         if decision.effect is Effect.DENY:

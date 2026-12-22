@@ -61,6 +61,10 @@ class ProcessConnector(Connector):
         cmd = ep.get("command")
         if not cmd or not isinstance(cmd, list):
             raise UAOError(ErrorCategory.PERMANENT_FAILURE, "entrypoint.command missing", retryable=False)
+        from ..core.registry import process_command_allowed
+        if not process_command_allowed(cmd):
+            raise UAOError(ErrorCategory.SECURITY_BLOCK, "entrypoint.command is not allow-listed",
+                           code="command_not_allowlisted", retryable=False)
         cmd = [sys.executable if c == "{python}" else c for c in cmd]
         op = self.manifest.operations.get(operation)
         timeout = ctx.remaining() or (op.timeout_seconds if op else 30.0)

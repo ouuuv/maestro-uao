@@ -21,12 +21,17 @@ GET  /events?n=100&type=&workflow=
 
 Authentication: if ``UAO_API_TOKENS`` is set (``token:actor,token2:actor2``)
 every request must carry ``Authorization: Bearer <token>``; the actor identity
-is derived from the token, never from the request body.
+is derived from the token, never from the request body. Binding a
+non-loopback host without tokens refuses to start (fail closed, C-001)
+unless ``allow_anonymous=True`` is passed explicitly; loopback without
+tokens starts with a warning and actor ``"local"``.
 """
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import logging
 import os
 import urllib.parse
 from typing import Any
@@ -38,14 +43,30 @@ from ..core.types import LifecycleState, UAOError
 MAX_BODY = 8 * 1024 * 1024
 
 
+def _is_loopback(host: str) -> bool:
+    if host in ("localhost", ""):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class APIServer:
     def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
-                 tokens: dict[str, str] | None = None):
+                 tokens: dict[str, str] | None = None, allow_anonymous: bool = False):
         self.orch = orch
         self.host, self.port = host, port
         env = os.environ.get("UAO_API_TOKENS", "")
         self.tokens = tokens if tokens is not None else dict(
             p.split(":", 1) for p in env.split(",") if ":" in p)
+        if not self.tokens and not allow_anonymous:
+            if not _is_loopback(host):
+                raise ValueError(
+                    f"refusing to bind non-loopback host {host!r} without UAO_API_TOKENS; "
+                    "set tokens or pass allow_anonymous=True explicitly (C-001)")
+            logging.getLogger("uao.api").warning(
+                "no UAO_API_TOKENS set: loopback-only anonymous access as actor 'local'")
         self._server: asyncio.base_events.Server | None = None
 
     async def start(self) -> None:
@@ -143,7 +164,9 @@ class APIServer:
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
                                                 reason=data.get("reason", ""),
-                                                expected_revision=data.get("expected_revision"))
+                                                expected_revision=data.get("expected_revision"),
+                                                evidence_ref=data.get("evidence_ref"),
+                                                approval_ref=data.get("approval_ref"))
                     if rec.state is not LifecycleState.ACTIVE:
                         await o.pool.evict(rec.key)
                     return 200, rec.to_dict(), "application/json"
@@ -177,7 +200,9 @@ class APIServer:
             if parts == ["approvals"]:
                 return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")]}, "application/json"
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
-                o.approve(parts[1], actor, bool(data.get("grant", True)), data.get("ttl", 3600))
+                if not isinstance(data.get("grant"), bool):
+                    return 400, {"error": "grant (bool) is required"}, "application/json"
+                o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600))
                 return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
             if parts == ["events"]:
                 evs = o.events.tail(min(int(qs.get("n", 100)), 5000), type_prefix=qs.get("type"),
