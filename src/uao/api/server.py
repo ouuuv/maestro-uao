@@ -121,7 +121,7 @@ class APIServer:
     async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any, ctype: str = "application/json") -> None:
         data = payload.encode() if isinstance(payload, str) else json.dumps(payload, default=str).encode()
         reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized",
-                  403: "Forbidden", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large",
+                  403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large",
                   429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
         w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
@@ -203,6 +203,9 @@ class APIServer:
                 if parts[2] == "cancel" and method == "POST":
                     return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json"
             if parts == ["approvals"]:
+                if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
+                    return 405, {"error": "method not allowed: GET /approvals lists pending, "
+                                          "POST /approvals/{id} decides"}, "application/json"
                 return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")]}, "application/json"
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
                 if not isinstance(data.get("grant"), bool):

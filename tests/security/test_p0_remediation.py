@@ -194,3 +194,30 @@ def test_p06_no_bwrap_refuses_even_if_unshare_exists(monkeypatch):
                         lambda name: "/usr/bin/unshare" if name == "unshare" else None)
     with pytest.raises(HandlerError):
         sandbox_command(["/bin/true"])
+
+
+# ------------------------------------------------- audit fc893cc follow-ups
+async def test_post_approvals_without_id_is_405_not_a_list():
+    """POST /approvals creates nothing: listing is GET, deciding is POST /approvals/{id}."""
+    orch = Orchestrator()
+    srv = APIServer(orch, port=0, tokens={"tok-a": "alice"})
+    await srv.start()
+    base = f"http://127.0.0.1:{srv.port}"
+    try:
+        code, body = await _call(base, "POST", "/approvals", {"grant": True}, token="tok-a")
+        assert code == 405
+        assert "items" not in json.loads(body)
+        code, body = await _call(base, "GET", "/approvals", token="tok-a")
+        assert code == 200 and json.loads(body) == {"items": []}
+    finally:
+        await srv.stop()
+        await orch.close()
+
+
+def test_serve_refusal_is_clean_cli_error_not_traceback(monkeypatch, capsys):
+    from uao.cli import main
+    monkeypatch.delenv("UAO_API_TOKENS", raising=False)
+    assert main(["serve", "--host", "0.0.0.0", "--port", "0"]) == 2
+    err = capsys.readouterr().err
+    assert "refusing to bind non-loopback" in err
+    assert "Traceback" not in err

@@ -168,7 +168,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"valid": True, "key": m.key, "digest": m.digest}))
             return 0
         if args.cmd == "serve":
-            asyncio.run(_serve(args))
+            try:
+                asyncio.run(_serve(args))
+            except ValueError as e:  # e.g. non-loopback bind without tokens (C-001)
+                print(json.dumps({"error": str(e)}), file=sys.stderr)
+                return 2
             return 0
         if args.cmd == "run":
             return asyncio.run(_run(args))
