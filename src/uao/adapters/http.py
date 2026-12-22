@@ -153,7 +153,13 @@ class _HTTPBase(Connector):
                     resp = conn.getresponse()
                     raw = resp.read(max_out + 1)
                     status = resp.status
-                    conn.close()
+                    # State 3 of 3: a complete response is in hand. A
+                    # close() error now must not turn success into an
+                    # unknown outcome or a resend to the next IP.
+                    try:
+                        conn.close()
+                    except (OSError, http.client.HTTPException):
+                        pass
                     break
                 except (socket.timeout, TimeoutError) as e:
                     raise UAOError(ErrorCategory.TIMEOUT, "HTTP request timed out") from e
@@ -181,6 +187,20 @@ class _HTTPBase(Connector):
                     raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
                                    redact(f"TLS handshake failed: {e}")) from e
                 except (OSError, http.client.HTTPException) as e:
+                    if sent:
+                        # State 2 of 3: sent, no complete response. The
+                        # effect may already have happened, so neither
+                        # re-send to the next pinned IP nor classify
+                        # retryable: resilience retries
+                        # TRANSIENT_UNAVAILABLE even for non-idempotent
+                        # operations and there is no idempotency key.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"connection failed after request sent; "
+                                   f"outcome unknown: {e}"),
+                            code="outcome_unknown", retryable=False) from e
+                    # State 1 of 3: nothing was sent; the next pinned
+                    # IP is a correct transition.
                     last_err = e
                     continue
             else:

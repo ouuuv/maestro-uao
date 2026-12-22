@@ -213,7 +213,7 @@ def _isolate(cmd: list[str], env: dict[str, str]) -> list[str]:
     return wrapped + ["--", env_bin, "-u", "PWD"] + cmd
 
 
-def _find_env() -> str | None:
+def _find_env(candidates=None) -> str | None:
     """Resolved, executable env binary, or None. Never a guessed path.
 
     Trust order matters: this binary is exec'd inside the sandbox ahead of
@@ -222,8 +222,13 @@ def _find_env() -> str | None:
     not become that program. ``shutil.which`` is only a fallback for hosts
     with no system env. Only a regular file qualifies: ``X_OK`` alone
     passes on a directory, which would fail late and obscurely at exec.
+    ``candidates`` is injectable so tests guard this behaviour directly
+    instead of faking ``isfile`` for the literal system paths, which a
+    symlinked system env (realpath elsewhere) bypasses.
     """
-    for cand in ("/usr/bin/env", "/bin/env", shutil.which("env")):
+    if candidates is None:
+        candidates = ("/usr/bin/env", "/bin/env", shutil.which("env"))
+    for cand in candidates:
         if cand and os.path.isabs(cand):
             real = os.path.realpath(cand)
             if os.path.isfile(real) and os.access(real, os.X_OK):

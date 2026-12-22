@@ -338,18 +338,31 @@ def test_find_env_prefers_system_env_over_path_lookup(tmp_path, monkeypatch):
     assert found != os_mod.path.realpath(str(planted))
 
 
-def test_find_env_rejects_directory_candidate(tmp_path, monkeypatch):
-    """L1: X_OK passes on a directory; only a regular file may be exec'd."""
+def test_find_env_rejects_directory_candidate(tmp_path):
+    """L1: X_OK passes on a directory; only a regular executable file may
+    be exec'd. Candidates are injected so the test guards the behaviour
+    itself, not a monkeypatched ``isfile``: the previous version faked
+    ``isfile`` for the literal system paths only, so on a host where
+    ``/usr/bin/env`` is a symlink (e.g. to a coreutils env) the realpath
+    check bypassed the fake and the test failed on a correct ``_find_env``
+    -- that was the sole failing test on db91044 in CI."""
+    import os as os_mod
+
     import uao.adapters.process as proc_mod
 
     env_dir = tmp_path / "env"
     env_dir.mkdir()
-    monkeypatch.setattr(proc_mod.shutil, "which", lambda name: str(env_dir))
-    real_isfile = proc_mod.os.path.isfile
-    monkeypatch.setattr(proc_mod.os.path, "isfile",
-                        lambda p: False if p in ("/usr/bin/env", "/bin/env")
-                        else real_isfile(p))
-    assert proc_mod._find_env() is None
+    assert proc_mod._find_env([str(env_dir)]) is None
+    not_exec = tmp_path / "env-noexec"
+    not_exec.write_text("#!/bin/sh\n")
+    not_exec.chmod(0o644)
+    assert proc_mod._find_env([str(env_dir), str(not_exec)]) is None
+    real = tmp_path / "env-real"
+    real.write_text("#!/bin/sh\nexec \"$@\"\n")
+    real.chmod(0o755)
+    link = tmp_path / "env-link"
+    link.symlink_to(real)
+    assert proc_mod._find_env([str(env_dir), str(link)]) == os_mod.path.realpath(str(real))
 
 
 async def test_ssl_error_after_request_sent_is_not_retryable(monkeypatch):
@@ -400,3 +413,135 @@ async def test_ssl_error_after_request_sent_is_not_retryable(monkeypatch):
         await HTTPJSONConnector(man).invoke("run", {}, _ctx())
     assert e.value.retryable is False
     assert e.value.category is not ErrorCategory.TRANSIENT_UNAVAILABLE
+
+
+# ------------------------------------------------- M-1 (Kas 2026-12-22)
+def _fake_http(monkeypatch, pinned, conn_cls, sock_cls=None):
+    import uao.adapters.http as http_mod
+
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: pinned)
+
+    class FakeSock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http_mod.socket, "socket",
+                        (lambda *a, **k: sock_cls()) if sock_cls
+                        else (lambda *a, **k: FakeSock()))
+    monkeypatch.setattr(http_mod.http.client, "HTTPConnection", conn_cls)
+
+
+@pytest.mark.parametrize("exc_factory", [
+    lambda: ConnectionResetError("reset after send"),
+    lambda: __import__("http.client", fromlist=["x"]).BadStatusLine("garbage"),
+])
+async def test_os_error_after_request_sent_is_unknown_not_retried(monkeypatch, exc_factory):
+    """M-1 state 2: sent, no response. The request must not be re-sent to
+    the next pinned IP, nor classified retryable for a non-idempotent op
+    (resilience retries TRANSIENT_UNAVAILABLE; no idempotency key)."""
+    from uao.adapters.http import HTTPJSONConnector
+    from uao.core.types import ErrorCategory
+
+    attempts = []
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            attempts.append(path)  # request bytes go out
+
+        def getresponse(self):
+            raise exc_factory()
+
+        def close(self):
+            pass
+
+    _fake_http(monkeypatch, ["93.184.216.34", "93.184.216.35"], FakeConn)
+    man = _manifest("m1.tool", "http-json", endpoint="http://example.com")
+    with pytest.raises(UAOError) as e:
+        await HTTPJSONConnector(man).invoke("run", {}, _ctx())
+    assert attempts == ["/run"]  # exactly one send, no next-IP resend
+    assert e.value.category is ErrorCategory.UNKNOWN
+    assert e.value.retryable is False
+
+
+async def test_close_error_after_complete_response_returns_result(monkeypatch):
+    """M-1 state 3: a complete response was read; a close() error must not
+    turn success into UNKNOWN or trigger a resend to the next IP."""
+    from uao.adapters.http import HTTPJSONConnector
+
+    attempts = []
+
+    class FakeResp:
+        status = 200
+
+        def read(self, n):
+            return b'{"ok": true}'
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            attempts.append(path)
+
+        def getresponse(self):
+            return FakeResp()
+
+        def close(self):
+            raise OSError("close failed after complete response")
+
+    _fake_http(monkeypatch, ["93.184.216.34", "93.184.216.35"], FakeConn)
+    man = _manifest("m1b.tool", "http-json", endpoint="http://example.com")
+    assert await HTTPJSONConnector(man).invoke("run", {}, _ctx()) == {"ok": True}
+    assert attempts == ["/run"]
+
+
+async def test_os_error_before_send_moves_to_next_ip(monkeypatch):
+    """M-1 state 1: nothing was sent, so trying the next pinned IP is the
+    correct transition and must keep working."""
+    from uao.adapters.http import HTTPJSONConnector
+
+    attempts = []
+
+    class FlakySock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            if addr[0] == "93.184.216.34":
+                raise ConnectionRefusedError("refused before send")
+
+        def close(self):
+            pass
+
+    class FakeResp:
+        status = 200
+
+        def read(self, n):
+            return b'{"ok": true}'
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=None):
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            attempts.append(path)
+
+        def getresponse(self):
+            return FakeResp()
+
+        def close(self):
+            pass
+
+    _fake_http(monkeypatch, ["93.184.216.34", "93.184.216.35"], FakeConn, FlakySock)
+    man = _manifest("m1c.tool", "http-json", endpoint="http://example.com")
+    assert await HTTPJSONConnector(man).invoke("run", {}, _ctx()) == {"ok": True}
+    assert attempts == ["/run"]
