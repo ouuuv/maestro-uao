@@ -29,11 +29,15 @@ def manifest(cid, protocol, ops, **kw):
 
 
 # ---------------------------------------------------------------- process
-async def test_process_connector_sandbox():
+async def test_process_connector_sandbox(monkeypatch):
+    from uao.adapters.process import _bwrap_usable
+    import shutil
+    if not (shutil.which("bwrap") and _bwrap_usable(shutil.which("bwrap"))):
+        monkeypatch.setenv("UAO_PROCESS_TRUSTED_HOST_EXEC", "1")  # operator trust, test env only
     orch = Orchestrator(config=cfg())
     orch.register(manifest("proc.tool", "process-json-stdio",
                            ["reverse", "crash", "env", "garbage", {"name": "sleep", "timeout_seconds": 0.3}],
-                           entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")]},
+                           entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "07dfc0508de35bc5ddc452a217827f286ca9ce0424c93e3a167210f7560169f2"},
                            resource_limits={"memory_mb": 512, "cpu_seconds": 5}))
     assert (await orch.invoke("proc.tool", "reverse", {"text": "abc"})).output == {"text": "cba"}
     crash = await orch.invoke("proc.tool", "crash", {})
@@ -46,7 +50,11 @@ async def test_process_connector_sandbox():
 
 
 # ---------------------------------------------------------------- MCP
-async def test_mcp_stdio_connector_and_introspection():
+async def test_mcp_stdio_connector_and_introspection(monkeypatch):
+    from uao.adapters.process import _bwrap_usable
+    import shutil
+    if not (shutil.which("bwrap") and _bwrap_usable(shutil.which("bwrap"))):
+        monkeypatch.setenv("UAO_PROCESS_TRUSTED_HOST_EXEC", "1")  # operator trust, test env only
     cmd = [PY, str(FIXTURES / "mcp_server.py")]
     m = await manifest_from_mcp(cmd, "test.mcp", version="1.0.0", owner="qa", risk_class="low")
     assert set(m.operations) == {"add", "echo", "fail"}
@@ -115,6 +123,7 @@ LOCAL = {"network": {"allow_private": True}}
 
 async def test_http_json_connector(http_server, monkeypatch):
     monkeypatch.setenv("TEST_TOKEN", "s3cr3t")
+    monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "TEST_TOKEN")  # operator allow-list
     orch = Orchestrator(config=cfg())
     orch.register(manifest("svc.http", "http-json", ["echo", "limited", "broken"], endpoint=http_server,
                            permissions=LOCAL, auth_profile="env:TEST_TOKEN"))
@@ -139,6 +148,7 @@ async def test_ssrf_guard_blocks_private_by_default(http_server):
 
 async def test_openai_compatible_model(http_server, monkeypatch):
     monkeypatch.setenv("LLM_KEY", "k")
+    monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "LLM_KEY")
     orch = Orchestrator(config=cfg())
     orch.register(manifest("model.local", "openai-chat", ["chat"], kind="model", endpoint=http_server + "/v1",
                            permissions=LOCAL, auth_profile="env:LLM_KEY", config={"model": "tiny"},
@@ -148,7 +158,8 @@ async def test_openai_compatible_model(http_server, monkeypatch):
     assert env.usage.tokens_in == 7 and env.usage.cost == pytest.approx(0.013)
 
 
-async def test_missing_credential_is_authentication_error(http_server):
+async def test_missing_credential_is_authentication_error(http_server, monkeypatch):
+    monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "DEFINITELY_NOT_SET_123")
     orch = Orchestrator(config=cfg())
     orch.register(manifest("model.nokey", "openai-chat", ["chat"], endpoint=http_server + "/v1",
                            permissions=LOCAL, auth_profile="env:DEFINITELY_NOT_SET_123"))
@@ -189,10 +200,14 @@ def _write_project(root, manifest_obj, extra=None):
         (root / name).write_text(content)
 
 
-async def test_import_pipeline_full_gates(tmp_path):
+async def test_import_pipeline_full_gates(tmp_path, monkeypatch):
+    from uao.adapters.process import _bwrap_usable
+    import shutil
+    if not (shutil.which("bwrap") and _bwrap_usable(shutil.which("bwrap"))):
+        monkeypatch.setenv("UAO_PROCESS_TRUSTED_HOST_EXEC", "1")
     proj = tmp_path / "proj"
     man = manifest("imported.reverse", "process-json-stdio", ["reverse"],
-                   entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")]}).to_dict()
+                   entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "07dfc0508de35bc5ddc452a217827f286ca9ce0424c93e3a167210f7560169f2"}).to_dict()
     man["lifecycle_state"] = "ACTIVE"  # must be ignored
     _write_project(proj, man)
     (proj / "link").symlink_to("/etc/passwd")

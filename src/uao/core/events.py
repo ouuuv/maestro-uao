@@ -53,7 +53,7 @@ class Event:
                 "tenant": self.tenant, "workflow_id": self.workflow_id, "task_id": self.task_id,
                 "trace_id": self.trace_id, "actor": self.actor, "seq": self.seq,
                 "schema_version": self.schema_version, "data": self.data,
-                "prev_hash": self.prev_hash}
+                "prev_hash": self.prev_hash, "hash_alg": self.hash_alg}
 
     def compute_hash(self, key: bytes | None = None) -> str:
         blob = json.dumps(self.body(), sort_keys=True, separators=(",", ":"), default=str).encode()
@@ -62,7 +62,7 @@ class Event:
         return hashlib.sha256(blob).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
-        d = self.body()
+        d = self.body()  # includes hash_alg: persisted, never dropped
         d["hash"] = self.hash
         return d
 
@@ -155,20 +155,31 @@ class EventLog:
     def verify(events: Iterable[Event], hmac_key: bytes | str | None = None) -> bool:
         """Verify the hash chain over a contiguous window of events.
 
-        HMAC-chained events verify only with the key (explicit or
-        ``UAO_EVENT_HMAC_KEY``); a chain forged with recomputed unkeyed
-        SHA-256 hashes fails.
+        The algorithm is not attacker-chosen: when a key is configured
+        (explicit or ``UAO_EVENT_HMAC_KEY``) every event must be
+        ``hmac-sha256`` -- flipping ``hash_alg`` to ``sha256`` and
+        recomputing unkeyed hashes fails. Without a key, only a plain
+        ``sha256`` chain verifies, and it proves internal consistency
+        only, not authenticity.
         """
         key = hmac_key if hmac_key is not None else os.environ.get("UAO_EVENT_HMAC_KEY", "")
         key_b = key.encode() if isinstance(key, str) else (key or None)
         prev: str | None = None
+        prev_seq: int | None = None
         for ev in events:
-            if ev.hash_alg == "hmac-sha256":
-                if not key_b or not hmac.compare_digest(ev.hash, ev.compute_hash(key_b)):
+            if key_b:
+                if ev.hash_alg != "hmac-sha256":
                     return False
-            elif ev.hash != ev.compute_hash():
-                return False
+                if not hmac.compare_digest(ev.hash, ev.compute_hash(key_b)):
+                    return False
+            else:
+                if ev.hash_alg != "sha256":
+                    return False
+                if not hmac.compare_digest(ev.hash, ev.compute_hash()):
+                    return False
             if prev is not None and ev.prev_hash != prev:
                 return False
-            prev = ev.hash
+            if prev_seq is not None and ev.seq != prev_seq + 1:
+                return False
+            prev, prev_seq = ev.hash, ev.seq
         return True

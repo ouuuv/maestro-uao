@@ -44,8 +44,10 @@ MAX_BODY = 8 * 1024 * 1024
 
 
 def _is_loopback(host: str) -> bool:
-    if host in ("localhost", ""):
+    if host == "localhost":
         return True
+    if not host:
+        return False  # "" binds all interfaces, it is not loopback
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -58,8 +60,11 @@ class APIServer:
         self.orch = orch
         self.host, self.port = host, port
         env = os.environ.get("UAO_API_TOKENS", "")
-        self.tokens = tokens if tokens is not None else dict(
-            p.split(":", 1) for p in env.split(",") if ":" in p)
+        self.tokens = {t: a for t, a in (tokens if tokens is not None else dict(
+            p.split(":", 1) for p in env.split(",") if ":" in p)).items() if t and a}
+        if allow_anonymous and not self.tokens:
+            logging.getLogger("uao.api").warning(
+                "allow_anonymous=True: unauthenticated access to every endpoint as actor 'local'")
         if not self.tokens and not allow_anonymous:
             if not _is_loopback(host):
                 raise ValueError(
@@ -175,7 +180,7 @@ class APIServer:
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=data.get("tenant", "default"), actor=actor,
                                      idempotency_key=data.get("idempotency_key") or headers.get("idempotency-key"),
-                                     timeout=data.get("timeout"), actor_id=data.get("actor_id"))
+                                     timeout=data.get("timeout"), actor_id=actor)
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":

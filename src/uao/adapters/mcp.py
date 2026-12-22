@@ -8,6 +8,7 @@ nothing until they are actually called.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -40,15 +41,25 @@ class MCPStdioConnector(Connector):
             if self._proc and self._proc.returncode is None:
                 return
             ep = self.manifest.entrypoint or {}
-            cmd = [sys.executable if c == "{python}" else c for c in ep.get("command", [])]
-            if not cmd:
+            raw_cmd = ep.get("command", [])
+            if not raw_cmd:
                 raise UAOError(ErrorCategory.PERMANENT_FAILURE, "MCP entrypoint.command missing", retryable=False)
+            # MCP stdio is host command execution, identical in kind to the
+            # process connector: same allow-list/content pin (rechecked at
+            # spawn, so a script edited after approval is refused), same
+            # operator pass_env allow-list, same bwrap-or-refuse isolation.
+            from ..core.registry import process_command_allowed
+            from .process import _isolate, operator_pass_env
+            if not process_command_allowed(raw_cmd, ep):
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               "MCP entrypoint.command is not allow-listed/content-pinned",
+                               code="command_not_allowlisted", retryable=False)
+            cmd = [sys.executable if c == "{python}" else c for c in raw_cmd]
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
-            for k in ep.get("pass_env", []):
-                if k in os.environ:
-                    env[k] = os.environ[k]
+            env.update(operator_pass_env(ep))
+            exec_cmd = _isolate(cmd, env)
             self._proc = await asyncio.create_subprocess_exec(
-                *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=env, limit=16 * 1024 * 1024)
             self._reader = asyncio.create_task(self._read_loop())
             init = await self._call("initialize", {
@@ -140,10 +151,21 @@ class MCPStdioConnector(Connector):
 async def manifest_from_mcp(command: list[str], capability_id: str, *, version: str,
                             owner: str, risk_class: str = "unassessed", **extra: Any) -> Manifest:
     """Introspect an MCP server and generate a manifest (one operation per tool)."""
+    entrypoint: dict[str, Any] = {"command": command}
+    # Content-pin what the trusted caller asked to introspect, so the probe
+    # and the generated manifest satisfy the same command gate as any MCP
+    # capability; a script changed afterwards no longer matches.
+    if len(command) >= 2 and command[0] in ("{python}", sys.executable) \
+            and not command[1].startswith("-") and os.path.isfile(command[1]):
+        with open(command[1], "rb") as f:
+            entrypoint["script_sha256"] = hashlib.sha256(f.read()).hexdigest()
+    elif command and os.path.isfile(command[0]):
+        with open(command[0], "rb") as f:
+            entrypoint["command_sha256"] = hashlib.sha256(f.read()).hexdigest()
     probe = parse_manifest({
         "manifest_version": "1.0", "capability_id": capability_id, "name": capability_id,
         "description": "probe", "kind": "tool", "version": version, "publisher": "mcp",
-        "source": {"type": "internal"}, "protocol": "mcp-stdio", "entrypoint": {"command": command},
+        "source": {"type": "internal"}, "protocol": "mcp-stdio", "entrypoint": entrypoint,
         "operations": [{"name": "_probe"}], "permissions": {}, "resource_limits": {},
         "risk_class": "low", "owner": owner})
     conn = MCPStdioConnector(probe)
@@ -158,7 +180,7 @@ async def manifest_from_mcp(command: list[str], capability_id: str, *, version: 
         "description": extra.pop("description", f"MCP server {info.get('name', capability_id)}"),
         "kind": extra.pop("kind", "tool"), "version": version, "publisher": extra.pop("publisher", "mcp"),
         "source": extra.pop("source", {"type": "internal"}), "protocol": "mcp-stdio",
-        "entrypoint": {"command": command},
+        "entrypoint": entrypoint,
         "operations": [{"name": t["name"], "input_schema": t.get("inputSchema") or {},
                         "output_schema": t.get("outputSchema") or {}} for t in tools],
         "permissions": extra.pop("permissions", {}), "resource_limits": extra.pop("resource_limits", {}),

@@ -68,11 +68,22 @@ class Connector(abc.ABC):
         return self.usage
 
 
+#: Server-owned secrets that must never be sent to a caller-chosen
+#: endpoint, even if an operator mistakenly allow-lists them.
+SERVER_SECRET_ENV = frozenset({"UAO_API_TOKENS", "UAO_EVENT_HMAC_KEY"})
+
+
 class SecretResolver:
     """Resolves ``auth_profile`` *references* (never values) at call time.
 
-    Supported reference forms: ``env:NAME``. Values are never logged, stored
-    in the registry, or returned in errors.
+    Supported reference forms: ``env:NAME``. The manifest naming ``NAME``
+    proves nothing -- the registrar writes the manifest and chooses the
+    endpoint -- so an ``env:`` reference resolves only when the operator
+    allow-lists the name in ``UAO_AUTH_ENV_ALLOWLIST``, and server-owned
+    secrets (``UAO_API_TOKENS``, ``UAO_EVENT_HMAC_KEY``) never resolve
+    through a manifest at all. A trusted host-code ``provider`` callable
+    is the operator's own resolution path and is not filtered here.
+    Values are never logged, stored in the registry, or returned in errors.
     """
 
     def __init__(self, provider: Callable[[str], str | None] | None = None):
@@ -84,7 +95,14 @@ class SecretResolver:
         if self._provider is not None:
             return self._provider(ref)
         if ref.startswith("env:"):
-            val = os.environ.get(ref[4:])
+            name = ref[4:]
+            operator_allow = {x.strip() for x in
+                              os.environ.get("UAO_AUTH_ENV_ALLOWLIST", "").split(",") if x.strip()}
+            if name in SERVER_SECRET_ENV or name not in operator_allow:
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               f"credential reference {ref!r} is not operator allow-listed",
+                               code="credential_ref_not_allowlisted", retryable=False)
+            val = os.environ.get(name)
             if val is None:
                 raise UAOError(ErrorCategory.AUTHENTICATION, f"credential reference {ref!r} is not set",
                                code="credential_missing", retryable=False)

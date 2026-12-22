@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import enum
 import fnmatch
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -96,10 +97,10 @@ class Approval:
             return False
         if self.scope_task and self.scope_task != task_id:
             return False
-        if self.input_digest and self.input_digest != req.input_digest:
-            return False  # approval is bound to the exact input it was granted for (C-007)
+        if not self.input_digest or self.input_digest != req.input_digest:
+            return False  # bound to the exact input; empty digest authorizes nothing (C-007)
         return (self.tenant == req.tenant and self.operation in (req.operation, "*")
-                and fnmatch.fnmatchcase(req.capability_key, self.capability_key))
+                and req.capability_key == self.capability_key)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__slots__}
@@ -177,8 +178,10 @@ class PolicyEngine:
                          for l in allow_layers if l > deny_layer]
             return Decision(Effect.DENY, reasons, self.version, conflicts)
         if need_approval:
-            if any(a.valid_for(req, task_id) for a in self._approvals.values()):
-                return Decision(Effect.ALLOW, reasons + ["approved"], self.version)
+            for a in self._approvals.values():
+                if a.valid_for(req, task_id):
+                    a.status = "USED"  # single-use: a grant is consumed, not replayed
+                    return Decision(Effect.ALLOW, reasons + ["approved"], self.version)
             return Decision(Effect.REQUIRE_APPROVAL, reasons, self.version)
         return Decision(Effect.ALLOW, reasons or ["default allow"], self.version)
 
@@ -201,6 +204,10 @@ class PolicyEngine:
             raise ValueError(f"approval {approval_id} already {a.status}")
         if approver == a.requested_by:
             raise PermissionError("requester cannot approve their own request")
+        if grant and ttl is not None and (isinstance(ttl, bool)
+                                           or not isinstance(ttl, (int, float))
+                                           or not math.isfinite(ttl) or ttl <= 0):
+            raise ValueError("ttl must be a positive finite number of seconds")
         a.status = "GRANTED" if grant else "DENIED"
         a.approver = approver
         a.expires_at = time.time() + ttl if (grant and ttl) else None

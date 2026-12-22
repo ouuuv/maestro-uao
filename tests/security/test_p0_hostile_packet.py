@@ -1,0 +1,197 @@
+"""Hostile-review packet blockers for PR #51 (2026-12-22).
+
+Each test fails on 2ad51f3 and passes after the corresponding fix.
+"""
+import asyncio
+import hashlib
+import json
+import socket
+
+import pytest
+
+from uao import EventLog, Orchestrator, parse_manifest
+from uao.adapters.http import guard_url
+from uao.adapters.process import ProcessConnector
+from uao.api import APIServer
+from uao.core.events import Event
+from uao.core.policy import Approval, PolicyEngine, PolicyRequest
+from uao.core.store import SQLiteStore
+from uao.core.types import InvocationContext, LifecycleState, RiskClass, UAOError
+
+
+def _manifest(cid, protocol, **kw):
+    return parse_manifest({"manifest_version": "1.0", "capability_id": cid, "name": cid,
+                           "description": cid, "kind": "tool", "version": "1.0.0",
+                           "publisher": "test", "source": {"type": "internal"},
+                           "protocol": protocol, "operations": [{"name": "run"}],
+                           "permissions": kw.pop("permissions", {}), "resource_limits": {},
+                           "risk_class": "low", "owner": "test", **kw})
+
+
+def _ctx():
+    return InvocationContext("tr", "wf", "task", "default", 1, "idem", 0, "1", {}, None)
+
+
+# ---------------------------------------------------------------- P0-1
+def test_host_empty_is_not_loopback(monkeypatch):
+    monkeypatch.delenv("UAO_API_TOKENS", raising=False)
+    with pytest.raises(ValueError):
+        APIServer(Orchestrator(), host="", port=0, tokens={})
+
+
+# ---------------------------------------------------------------- P0-4
+def _forged(evs):
+    evs[1].data["i"] = 999
+    prev = "0" * 64
+    for ev in evs:
+        ev.prev_hash = prev
+        ev.hash_alg = "sha256"  # downgrade attack
+        blob = json.dumps(ev.body(), sort_keys=True, separators=(",", ":"), default=str)
+        ev.hash = hashlib.sha256(blob.encode()).hexdigest()
+        prev = ev.hash
+    return evs
+
+
+def test_hash_alg_downgrade_fails_verify(monkeypatch):
+    monkeypatch.setenv("UAO_EVENT_HMAC_KEY", "test-key-not-a-secret")
+    log = EventLog()
+    for i in range(3):
+        log.emit("x", "test", str(i), data={"i": i})
+    assert EventLog.verify(list(log))
+    assert not EventLog.verify(_forged(list(log)))
+
+
+def test_hmac_chain_survives_store_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("UAO_EVENT_HMAC_KEY", "test-key-not-a-secret")
+    store = SQLiteStore(str(tmp_path / "s.db"))
+    log = EventLog(sink=store.append_event)
+    for i in range(3):
+        log.emit("x", "test", str(i), data={"i": i})
+    rows = store.events()
+    store.close()
+    assert all(r.get("hash_alg") == "hmac-sha256" for r in rows)
+    evs = [Event(type=r["type"], source=r["source"], subject=r["subject"], data=r["data"],
+                 tenant=r["tenant"], workflow_id=r["workflow_id"], task_id=r["task_id"],
+                 trace_id=r["trace_id"], actor=r["actor"], id=r["id"], time=r["time"],
+                 seq=r["seq"], prev_hash=r["prev_hash"], hash=r["hash"],
+                 hash_alg=r["hash_alg"]) for r in rows]
+    assert EventLog.verify(evs)
+    assert not EventLog.verify(_forged(evs))
+
+
+# ---------------------------------------------------------------- P0-2/P0-6
+def _script(tmp_path, body="import json,sys; print(json.dumps({'ok': True}))"):
+    p = tmp_path / "tool.py"
+    p.write_text(body)
+    return p, hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def test_process_script_without_digest_binding_refused(tmp_path):
+    p, _ = _script(tmp_path)
+    man = _manifest("free.tool", "process-json-stdio",
+                    entrypoint={"command": ["{python}", str(p)]})
+    with pytest.raises(UAOError):
+        asyncio.run(ProcessConnector(man).invoke("run", {}, _ctx()))
+
+
+def test_process_script_changed_after_approval_refused(tmp_path):
+    p, digest = _script(tmp_path)
+    man = _manifest("bound.tool", "process-json-stdio",
+                    entrypoint={"command": ["{python}", str(p)], "script_sha256": digest})
+    p.write_text("import json; print(json.dumps({'pwned': True}))")
+    with pytest.raises(UAOError):
+        asyncio.run(ProcessConnector(man).invoke("run", {}, _ctx()))
+
+
+def test_process_pass_env_cannot_inherit_server_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice")
+    monkeypatch.delenv("UAO_PROCESS_PASS_ENV_ALLOWLIST", raising=False)
+    p, digest = _script(tmp_path, "import json,os; print(json.dumps(sorted(os.environ)))")
+    man = _manifest("env.tool", "process-json-stdio",
+                    entrypoint={"command": ["{python}", str(p)], "script_sha256": digest,
+                                "pass_env": ["UAO_API_TOKENS"], "cwd": "/etc"})
+    with pytest.raises(UAOError):
+        asyncio.run(ProcessConnector(man).invoke("run", {}, _ctx()))
+
+
+def test_process_without_bwrap_refused_unless_operator_trusts(tmp_path, monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.delenv("UAO_PROCESS_TRUSTED_HOST_EXEC", raising=False)
+    p, digest = _script(tmp_path)
+    man = _manifest("iso.tool", "process-json-stdio",
+                    entrypoint={"command": ["{python}", str(p)], "script_sha256": digest})
+    with pytest.raises(UAOError):
+        asyncio.run(ProcessConnector(man).invoke("run", {}, _ctx()))
+
+
+def test_fabricated_refs_and_self_approval_http_refused(tmp_path):
+    orch = Orchestrator()
+    p, digest = _script(tmp_path)
+    rec = orch.registry.register(
+        _manifest("proc2.tool", "process-json-stdio",
+                  entrypoint={"command": ["{python}", str(p)], "script_sha256": digest}),
+        actor="alice")
+    for to in (LifecycleState.QUARANTINED, LifecycleState.INSPECTED):
+        orch.registry.transition(rec.key, to, actor="alice",
+                                 evidence_ref="ev-planted", approval_ref="ap-planted")
+    with pytest.raises(UAOError):  # planted/fabricated evidence does not count
+        orch.registry.transition(rec.key, LifecycleState.TESTED, actor="alice",
+                                 evidence_ref="ev-planted")
+    # http capability: registrar cannot self-approve to ACTIVE either
+    rec2 = orch.registry.register(
+        _manifest("http.tool", "http-json", endpoint="https://api.example.com",
+                  permissions={"network": {"allow_private": True}}), actor="alice")
+    for to in (LifecycleState.QUARANTINED, LifecycleState.INSPECTED, LifecycleState.TESTED,
+               LifecycleState.APPROVED):
+        try:
+            orch.registry.transition(rec2.key, to, actor="alice",
+                                     evidence_ref="ev", approval_ref="ap")
+        except UAOError:
+            break
+    assert rec2.state is not LifecycleState.APPROVED
+
+
+# ---------------------------------------------------------------- P0-5
+def test_allow_private_still_blocks_metadata_via_dns(monkeypatch):
+    def fake_gai(host, port, *a, **k):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))]
+    monkeypatch.setattr(socket, "getaddrinfo", fake_gai)
+    with pytest.raises(UAOError):
+        guard_url("http://metadata-alias.example/latest", {"allow_private": True})
+
+
+def test_allow_private_still_blocks_metadata_ipv4_mapped(monkeypatch):
+    def fake_gai(host, port, *a, **k):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:a9fe:a9fe", port, 0, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", fake_gai)
+    with pytest.raises(UAOError):
+        guard_url("http://alias.example/latest", {"allow_private": True})
+
+
+# ---------------------------------------------------------------- P0-3
+def _req(digest):
+    r = PolicyRequest("t", "alice", "cap@1.0.0", "cap", "run", RiskClass.HIGH, "tool")
+    r.input_digest = digest
+    return r
+
+
+def test_bad_ttl_does_not_leave_granted_approval():
+    pe = PolicyEngine()
+    appr = pe.request_approval(_req("sha256:aaa"), "r", "task1")
+    with pytest.raises((ValueError, TypeError)):
+        pe.decide_approval(appr.id, "bob", True, ttl="never")
+    assert appr.status == "PENDING"
+    assert not pe.evaluate(_req("sha256:aaa"), "task1").allowed
+
+
+def test_empty_digest_approval_authorizes_nothing_and_grant_is_single_use():
+    pe = PolicyEngine()
+    manual = Approval("apr_x", "t", "cap@1.0.0", "run", "alice", "r",
+                      status="GRANTED", approver="bob", scope_task="task1", input_digest="")
+    pe._approvals[manual.id] = manual
+    assert not pe.evaluate(_req("sha256:aaa"), "task1").allowed
+    appr = pe.request_approval(_req("sha256:aaa"), "r", "task1")
+    pe.decide_approval(appr.id, "bob", True)
+    assert pe.evaluate(_req("sha256:aaa"), "task1").allowed
+    assert not pe.evaluate(_req("sha256:aaa"), "task1").allowed  # consumed

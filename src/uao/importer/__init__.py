@@ -235,13 +235,16 @@ class Importer:
         """Record a passing contract/sandbox test (see :func:`uao.testing.contract_test`)."""
         if not evidence:
             raise UAOError(ErrorCategory.INVALID_INPUT, "test evidence is required", retryable=False)
-        self.registry.transition(key, L.TESTED, actor=actor, reason=evidence, evidence_ref=evidence)
+        digest = self.registry.manifest(key).digest
+        self.registry.transition(key, L.TESTED, actor=actor, reason=evidence,
+                                 evidence_ref=f"{evidence} [{digest}]")
 
     def approve(self, key: str, *, approver: str) -> None:
         rep = next((r for r in self.reports.values() if r.manifest_key == key), None)
         if rep and rep.actor == approver:
             raise PermissionError("the importer cannot approve their own import")
-        ref = f"import:{rep.import_id}" if rep else f"manual:{approver}"
+        digest = self.registry.manifest(key).digest
+        ref = (f"import:{rep.import_id}" if rep else f"manual:{approver}") + f" [{digest}]"
         self.registry.transition(key, L.APPROVED, actor=approver, reason="approved", approval_ref=ref)
 
     def activate(self, key: str, *, actor: str) -> None:
