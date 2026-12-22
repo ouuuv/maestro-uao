@@ -330,7 +330,15 @@ class Orchestrator:
             except UAOError as e:
                 err = e
             except asyncio.TimeoutError:
-                err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                # wait_for may fire after the request was sent (socket timeouts are
+                # per-operation idle, and the worker thread keeps running), so for
+                # a non-idempotent operation the outcome is unknown, not retryable.
+                if op.idempotent:
+                    err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                else:
+                    err = UAOError(ErrorCategory.UNKNOWN,
+                                   f"{rec.key}.{operation} exceeded {timeout}s; outcome unknown",
+                                   code="outcome_unknown", retryable=False)
             except Exception as e:  # unclassified -> UNKNOWN, diagnostic kept privately
                 ref = new_id("diag_")
                 self._diagnostics[ref] = redact("".join(traceback.format_exception(e))[-4000:])

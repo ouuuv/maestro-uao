@@ -46,7 +46,8 @@ async def test_process_connector_sandbox(monkeypatch):
     assert set(env_keys) <= {"PATH", "LANG", "UAO_TRACE_ID", "UAO_TASK_ID", "LC_CTYPE"}  # no inherited secrets
     assert (await orch.invoke("proc.tool", "garbage", {})).error.category is ErrorCategory.OUTPUT_INVALID
     slow = await orch.invoke("proc.tool", "sleep", {"seconds": 5})
-    assert slow.error.category is ErrorCategory.TIMEOUT
+    # non-idempotent wait_for timeout: outcome unknown, never retryable (M-3)
+    assert slow.error.category is ErrorCategory.UNKNOWN and slow.error.retryable is False
 
 
 # ---------------------------------------------------------------- MCP

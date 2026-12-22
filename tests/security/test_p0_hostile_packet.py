@@ -622,3 +622,39 @@ async def test_timeout_before_send_moves_to_next_ip(monkeypatch):
     man = _manifest("m2b.tool", "http-json", endpoint="http://example.com")
     assert await HTTPJSONConnector(man).invoke("run", {}, _ctx()) == {"ok": True}
     assert attempts == ["/run"]
+
+
+# ---- M-3: orchestrator wait_for timeout after a possible send -------------
+
+async def test_wait_for_timeout_non_idempotent_is_unknown_not_retryable():
+    from uao import ErrorCategory, quick_manifest
+    calls = {"n": 0}
+
+    async def slow(x):
+        calls["n"] += 1
+        await asyncio.sleep(1)
+        return "done"
+
+    orch = Orchestrator()
+    orch.register(quick_manifest("m3.slow", operations=[
+        {"name": "run", "idempotent": False, "timeout_seconds": 0.05}]), slow)
+    env = await orch.invoke("m3.slow", "run", {})
+    assert env.error.category is ErrorCategory.UNKNOWN
+    assert env.error.code == "outcome_unknown"
+    assert env.error.retryable is False
+    assert calls["n"] == 1
+
+
+async def test_wait_for_timeout_idempotent_stays_timeout_retryable():
+    from uao import ErrorCategory, quick_manifest
+
+    async def slow(x):
+        await asyncio.sleep(1)
+        return "done"
+
+    orch = Orchestrator()
+    orch.register(quick_manifest("m3.idem", operations=[
+        {"name": "run", "idempotent": True, "timeout_seconds": 0.05}]), slow)
+    env = await orch.invoke("m3.idem", "run", {})
+    assert env.error.category is ErrorCategory.TIMEOUT
+    assert env.error.retryable is True

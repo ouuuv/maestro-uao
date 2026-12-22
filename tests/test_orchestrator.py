@@ -77,7 +77,9 @@ async def test_non_idempotent_timeout_not_retried(orch):
         await asyncio.sleep(1)
     orch.register(quick_manifest("slow", operations=[{"name": "run", "timeout_seconds": 0.05}]), slow)
     env = await orch.invoke("slow", "run", {})
-    assert env.error.category is ErrorCategory.TIMEOUT and calls["n"] == 1
+    # non-idempotent wait_for timeout: outcome unknown, never retryable (M-3)
+    assert env.error.category is ErrorCategory.UNKNOWN and env.error.retryable is False
+    assert calls["n"] == 1
 
 
 async def test_fallback_to_next_candidate(orch):
