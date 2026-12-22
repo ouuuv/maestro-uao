@@ -152,12 +152,17 @@ class _HTTPBase(Connector):
                     break
                 except (socket.timeout, TimeoutError) as e:
                     raise UAOError(ErrorCategory.TIMEOUT, "HTTP request timed out") from e
-                except ssl.SSLError as e:
-                    # Certificate/TLS failure is a security signal, not a
-                    # transient outage: never retry it as one.
+                except ssl.SSLCertVerificationError as e:
+                    # Certificate verification failure is a security
+                    # signal, not a transient outage: never retry it.
                     raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                    redact(f"TLS verification failed: {e}"),
                                    retryable=False) from e
+                except ssl.SSLError as e:
+                    # Other TLS failures (handshake, protocol) may be
+                    # transient; they are not a verification signal.
+                    raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
+                                   redact(f"TLS handshake failed: {e}")) from e
                 except (OSError, http.client.HTTPException) as e:
                     last_err = e
                     continue

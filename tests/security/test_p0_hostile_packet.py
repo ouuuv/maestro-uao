@@ -242,14 +242,73 @@ def test_bwrap_isolation_strips_pwd_added_by_chdir(monkeypatch):
     """bwrap --clearenv --chdir injects PWD; the child env must stay exact."""
     import uao.adapters.process as proc_mod
 
-    monkeypatch.setattr(proc_mod.shutil, "which", lambda name: "/usr/bin/bwrap")
+    real_which = proc_mod.shutil.which
+    monkeypatch.setattr(proc_mod.shutil, "which",
+                        lambda name: "/usr/bin/bwrap" if name == "bwrap"
+                        else real_which(name))
     monkeypatch.setattr(proc_mod, "_bwrap_usable", lambda b: True)
     wrapped = proc_mod._isolate(["/usr/bin/python3", "/tmp/tool.py"],
                                 {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
     assert "--clearenv" in wrapped
     assert "--setenv" in wrapped and "PWD" not in [
         wrapped[i + 1] for i, a in enumerate(wrapped) if a == "--setenv"]
-    # PWD is stripped at exec time, after bwrap's --chdir sets it
+    # PWD is stripped at exec time by a resolved env binary that
+    # actually exists and is executable, not a guessed absolute path.
     sep = wrapped.index("--")
-    assert wrapped[sep + 1:sep + 4] == ["/usr/bin/env", "-u", "PWD"]
+    env_bin = wrapped[sep + 1]
+    assert env_bin.endswith("/env")
+    assert proc_mod.os.path.exists(env_bin)
+    assert proc_mod.os.access(env_bin, proc_mod.os.X_OK)
+    assert wrapped[sep + 2:sep + 4] == ["-u", "PWD"]
     assert wrapped[sep + 4:] == ["/usr/bin/python3", "/tmp/tool.py"]
+
+
+async def test_ssl_handshake_error_is_transient_not_security_block(monkeypatch):
+    """A handshake SSLError (not cert verification) is a transient failure."""
+    import ssl as ssl_mod
+
+    import uao.adapters.http as http_mod
+    from uao.adapters.http import HTTPJSONConnector
+    from uao.core.types import ErrorCategory
+
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+
+    class FakeSock:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            pass
+
+        def close(self):
+            pass
+
+    class BadCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            raise ssl_mod.SSLError("handshake failure")
+
+    monkeypatch.setattr(http_mod.socket, "socket", lambda *a, **k: FakeSock())
+    monkeypatch.setattr(http_mod, "_tls_context", lambda: BadCtx())
+    man = _manifest("tls2.tool", "http-json", endpoint="https://example.com")
+    with pytest.raises(UAOError) as e:
+        await HTTPJSONConnector(man).invoke("run", {}, _ctx())
+    assert e.value.category is ErrorCategory.TRANSIENT_UNAVAILABLE
+    assert e.value.retryable is True
+
+
+def test_bwrap_isolation_refuses_when_env_stripper_missing(monkeypatch):
+    """No env binary to strip PWD: refuse, never exec a guessed path."""
+    import uao.adapters.process as proc_mod
+    from uao.core.types import ErrorCategory
+
+    monkeypatch.setattr(proc_mod.shutil, "which",
+                        lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
+    monkeypatch.setattr(proc_mod, "_bwrap_usable", lambda b: True)
+    real_exists = proc_mod.os.path.exists
+    monkeypatch.setattr(proc_mod.os.path, "exists",
+                        lambda p: False if p.endswith("/env") else real_exists(p))
+    with pytest.raises(UAOError) as e:
+        proc_mod._isolate(["/usr/bin/python3", "/tmp/tool.py"],
+                          {"PATH": "/usr/bin:/bin"})
+    assert e.value.category is ErrorCategory.SECURITY_BLOCK
+    assert e.value.retryable is False

@@ -196,9 +196,31 @@ def _isolate(cmd: list[str], env: dict[str, str]) -> list[str]:
                 wrapped += ["--ro-bind", target, target]
             else:
                 wrapped += ["--ro-bind", path, path]
-    # bwrap's --chdir injects PWD into the cleared environment; strip it
-    # at exec time so the child env is exactly the allow-listed set.
-    return wrapped + ["--", "/usr/bin/env", "-u", "PWD"] + cmd
+    # bwrap sets PWD to the sandbox cwd at exec time, after --clearenv
+    # and even --unsetenv, so it must be stripped by the exec'd program.
+    # Resolve env explicitly and refuse if absent: a guessed absolute
+    # path would stay green in argv tests yet break execution where
+    # that path does not exist.
+    env_bin = _find_env()
+    if env_bin is None:
+        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                       "no env binary found to strip PWD inside bwrap; "
+                       "refusing isolation with an inexact environment",
+                       code="isolation_unavailable", retryable=False)
+    if not env_bin.startswith(("/usr/", "/bin/")):
+        # Outside the bound layout: bind the resolved binary itself.
+        wrapped += ["--ro-bind", env_bin, env_bin]
+    return wrapped + ["--", env_bin, "-u", "PWD"] + cmd
+
+
+def _find_env() -> str | None:
+    """Resolved, executable env binary, or None. Never a guessed path."""
+    for cand in (shutil.which("env"), "/usr/bin/env", "/bin/env"):
+        if cand and os.path.isabs(cand):
+            real = os.path.realpath(cand)
+            if os.path.exists(real) and os.access(real, os.X_OK):
+                return real
+    return None
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
