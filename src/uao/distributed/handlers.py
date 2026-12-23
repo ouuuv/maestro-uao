@@ -337,10 +337,9 @@ def sandbox_command(argv: list[str]) -> list[str]:
         if os.path.isdir("/etc/alternatives"):
             cmd += ["--ro-bind", "/etc/alternatives", "/etc/alternatives"]
         return cmd + ["--"] + argv
-    unshare = shutil.which("unshare")
-    if unshare:
-        return [unshare, "-r", "-n", "-p", "-f", "--mount-proc", "--"] + argv
-    raise HandlerError("no isolation mechanism (bwrap/unshare) available; refusing to run untrusted code",
+    # No unshare fallback (C-006): it shares the host filesystem and
+    # environment, so it is not isolation for untrusted code. Fail closed.
+    raise HandlerError("no isolation mechanism (bwrap) available; refusing to run untrusted code",
                        category="security", retryable=False)
 
 

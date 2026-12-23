@@ -8,22 +8,39 @@ host allow-list when one is declared.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import ipaddress
+import ssl
 import json
 import socket
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
 from ..core.types import ErrorCategory, InvocationContext, UAOError, Usage, new_id
 from .base import Connector, Result, redact, register_protocol
 
-_METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254", "fd00:ec2::254"}
+_METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254", "fd00:ec2::254",
+                   "100.100.100.200"}
+_METADATA_IPS = {ipaddress.ip_address(h) for h in _METADATA_HOSTS
+                 if h not in ("metadata.google.internal",)}
 
 
-def guard_url(url: str, network: Any) -> None:
-    """Raise SECURITY_BLOCK if ``url`` is not permitted by ``network`` policy."""
+def _normalize_ip(raw: str):
+    ip = ipaddress.ip_address(raw)
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped or ip
+
+
+def guard_url(url: str, network: Any) -> list[str]:
+    """Validate ``url`` against ``network`` policy; return pinned IPs.
+
+    DNS is always resolved and every answer checked: cloud-metadata and
+    link-local addresses are blocked even when the manifest declares
+    ``allow_private`` (self-declared private access must not reach the
+    metadata service through a DNS alias). Callers must connect to a
+    returned IP, never re-resolve, so a rebinding answer cannot swap a
+    public address for a private one between check and connect.
+    """
     if network == "deny":
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "network access denied for this capability",
                        retryable=False)
@@ -32,22 +49,33 @@ def guard_url(url: str, network: Any) -> None:
     if u.scheme not in ("http", "https"):
         raise UAOError(ErrorCategory.SECURITY_BLOCK, f"scheme {u.scheme!r} not allowed", retryable=False)
     host = (u.hostname or "").lower()
+    if not host:
+        raise UAOError(ErrorCategory.SECURITY_BLOCK, "URL has no host", retryable=False)
     allow = policy.get("allow")
     if allow and host not in allow:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, f"host {host!r} not in allow-list", retryable=False)
     if host in _METADATA_HOSTS:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "cloud metadata endpoints are blocked", retryable=False)
-    if policy.get("allow_private"):
-        return
     try:
-        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80))
+        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80),
+                                   proto=socket.IPPROTO_TCP)
     except socket.gaierror:
         raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, f"cannot resolve {host!r}")
+    pinned: list[str] = []
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        ip = _normalize_ip(info[4][0])
+        if ip in _METADATA_IPS or ip.is_link_local:
+            raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                           f"{host!r} resolves to a metadata/link-local address", retryable=False)
+        if not policy.get("allow_private") and (ip.is_private or ip.is_loopback
+                                                or ip.is_reserved or ip.is_multicast):
             raise UAOError(ErrorCategory.SECURITY_BLOCK, f"{host!r} resolves to a private address",
                            retryable=False)
+        if str(ip) not in pinned:
+            pinned.append(str(ip))
+    if not pinned:
+        raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, f"cannot resolve {host!r}")
+    return pinned
 
 
 def _category_for_status(code: int) -> ErrorCategory:
@@ -66,6 +94,19 @@ def _category_for_status(code: int) -> ErrorCategory:
     return ErrorCategory.UNKNOWN
 
 
+def _tls_context() -> ssl.SSLContext:
+    """Default verifying context with TLS 1.2 as the explicit floor.
+
+    ``ssl.create_default_context()`` alone leaves the minimum version to
+    the interpreter/OpenSSL defaults; pinning it here keeps TLSv1/1.1
+    refused on every supported Python and is what CodeQL's
+    ``py/insecure-protocol`` check requires to see.
+    """
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
 class _HTTPBase(Connector):
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json",
@@ -73,28 +114,125 @@ class _HTTPBase(Connector):
         token = self.secrets.resolve(self.manifest.auth_profile)
         if token:
             h["Authorization"] = f"Bearer {token}"
-        h.update(self.manifest.config.get("headers", {}))
+        for k, v in (self.manifest.config.get("headers", {}) or {}).items():
+            if k.lower() not in ("authorization", "host", "content-length"):
+                h[k] = v  # manifest headers never override injected auth/host
         return h
 
     async def _request(self, method: str, url: str, body: Any, timeout: float) -> Any:
-        guard_url(url, (self.manifest.permissions or {}).get("network", {}))
+        pinned = guard_url(url, (self.manifest.permissions or {}).get("network", {}))
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(url, data=data, method=method, headers=self._headers())
         max_out = int((self.manifest.resource_limits or {}).get("max_output_bytes", 8 * 1024 * 1024))
+        headers = self._headers()
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname or ""
+        port = u.port or (443 if u.scheme == "https" else 80)
+        path = (u.path or "/") + (("?" + u.query) if u.query else "")
 
         def do() -> Any:
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+            last_err: Exception | None = None
+            for ip in pinned:  # connect to the checked IP only: no re-resolution
+                sent = False
+                try:
+                    # The socket is dialled and TLS-wrapped manually below
+                    # (pinned IP, SNI/cert check against `host`), so the
+                    # connection object itself needs no context.
+                    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+                    sock = socket.socket(family, socket.SOCK_STREAM)
+                    sock.settimeout(timeout)
+                    sock.connect((ip, port))
+                    if u.scheme == "https":
+                        sock = _tls_context().wrap_socket(sock, server_hostname=host)
+                    conn.sock = sock
+                    # From here the request may reach the server: a failure
+                    # after this point has an unknown outcome, not a
+                    # provably-not-run one.
+                    sent = True
+                    conn.request(method, path, body=data, headers=headers)
+                    resp = conn.getresponse()
                     raw = resp.read(max_out + 1)
-            except urllib.error.HTTPError as e:
-                snippet = redact(e.read(500).decode(errors="replace"))
-                raise UAOError(_category_for_status(e.code), f"HTTP {e.code}: {snippet}",
-                               code=f"http_{e.code}")
-            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
-                reason = getattr(e, "reason", e)
-                if isinstance(reason, (socket.timeout, TimeoutError)):
-                    raise UAOError(ErrorCategory.TIMEOUT, "HTTP request timed out")
-                raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, redact(f"connection failed: {reason}"))
+                    status = resp.status
+                    # State 3 of 3: a complete response is in hand. A
+                    # close() error now must not turn success into an
+                    # unknown outcome or a resend to the next IP.
+                    try:
+                        conn.close()
+                    except (OSError, http.client.HTTPException):
+                        pass
+                    break
+                except (socket.timeout, TimeoutError) as e:
+                    if sent:
+                        # State 2 of 3, timeout form: the request went
+                        # out and no complete response arrived, so the
+                        # outcome is unknown. TIMEOUT defaults to
+                        # retryable=True, which would invite a caller
+                        # trusting that field to repeat a non-idempotent
+                        # operation; neither re-send to the next pinned
+                        # IP nor classify retryable.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"request timed out after being sent; "
+                                   f"outcome unknown: {e}"),
+                            code="outcome_unknown", retryable=False) from e
+                    # State 1 of 3, timeout form: connect/handshake
+                    # timed out before anything was sent, so the
+                    # operation provably did not run and the next
+                    # pinned IP is the correct transition. If every IP
+                    # times out pre-send, the total failure below is
+                    # TRANSIENT_UNAVAILABLE like other state-1 failures.
+                    last_err = e
+                    continue
+                except ssl.SSLCertVerificationError as e:
+                    # Certificate verification failure is a security
+                    # signal, not a transient outage: never retry it.
+                    raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                   redact(f"TLS verification failed: {e}"),
+                                   retryable=False) from e
+                except ssl.SSLError as e:
+                    if sent:
+                        # Post-send TLS failure: the effect may already
+                        # have happened. Resilience retries
+                        # TRANSIENT_UNAVAILABLE even for non-idempotent
+                        # operations and there is no idempotency key, so
+                        # this must not be classified retryable.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"TLS failure after request sent; "
+                                   f"outcome unknown: {e}"),
+                            code="tls_outcome_unknown", retryable=False) from e
+                    # Handshake-phase TLS failures (before anything was
+                    # sent) may be transient; they are not a verification
+                    # signal and the operation provably did not run.
+                    raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
+                                   redact(f"TLS handshake failed: {e}")) from e
+                except (OSError, http.client.HTTPException) as e:
+                    if sent:
+                        # State 2 of 3: sent, no complete response. The
+                        # effect may already have happened, so neither
+                        # re-send to the next pinned IP nor classify
+                        # retryable: resilience retries
+                        # TRANSIENT_UNAVAILABLE even for non-idempotent
+                        # operations and there is no idempotency key.
+                        raise UAOError(
+                            ErrorCategory.UNKNOWN,
+                            redact(f"connection failed after request sent; "
+                                   f"outcome unknown: {e}"),
+                            code="outcome_unknown", retryable=False) from e
+                    # State 1 of 3: nothing was sent; the next pinned
+                    # IP is a correct transition.
+                    last_err = e
+                    continue
+            else:
+                raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
+                               redact(f"connection failed: {last_err}"))
+            if 300 <= status < 400:  # redirects refused, never followed (C-005)
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               f"redirect (HTTP {status}) refused (SSRF guard)", retryable=False)
+            if status >= 400:
+                snippet = redact(raw[:500].decode(errors="replace"))
+                raise UAOError(_category_for_status(status), f"HTTP {status}: {snippet}",
+                               code=f"http_{status}")
             if len(raw) > max_out:
                 raise UAOError(ErrorCategory.OUTPUT_INVALID, "response too large", retryable=False)
             if not raw:

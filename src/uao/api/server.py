@@ -21,12 +21,17 @@ GET  /events?n=100&type=&workflow=
 
 Authentication: if ``UAO_API_TOKENS`` is set (``token:actor,token2:actor2``)
 every request must carry ``Authorization: Bearer <token>``; the actor identity
-is derived from the token, never from the request body.
+is derived from the token, never from the request body. Binding a
+non-loopback host without tokens refuses to start (fail closed, C-001)
+unless ``allow_anonymous=True`` is passed explicitly; loopback without
+tokens starts with a warning and actor ``"local"``.
 """
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import logging
 import os
 import urllib.parse
 from typing import Any
@@ -38,14 +43,35 @@ from ..core.types import LifecycleState, UAOError
 MAX_BODY = 8 * 1024 * 1024
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    if not host:
+        return False  # "" binds all interfaces, it is not loopback
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class APIServer:
     def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
-                 tokens: dict[str, str] | None = None):
+                 tokens: dict[str, str] | None = None, allow_anonymous: bool = False):
         self.orch = orch
         self.host, self.port = host, port
         env = os.environ.get("UAO_API_TOKENS", "")
-        self.tokens = tokens if tokens is not None else dict(
-            p.split(":", 1) for p in env.split(",") if ":" in p)
+        self.tokens = {t: a for t, a in (tokens if tokens is not None else dict(
+            p.split(":", 1) for p in env.split(",") if ":" in p)).items() if t and a}
+        if allow_anonymous and not self.tokens:
+            logging.getLogger("uao.api").warning(
+                "allow_anonymous=True: unauthenticated access to every endpoint as actor 'local'")
+        if not self.tokens and not allow_anonymous:
+            if not _is_loopback(host):
+                raise ValueError(
+                    f"refusing to bind non-loopback host {host!r} without UAO_API_TOKENS; "
+                    "set tokens or pass allow_anonymous=True explicitly (C-001)")
+            logging.getLogger("uao.api").warning(
+                "no UAO_API_TOKENS set: loopback-only anonymous access as actor 'local'")
         self._server: asyncio.base_events.Server | None = None
 
     async def start(self) -> None:
@@ -95,7 +121,7 @@ class APIServer:
     async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any, ctype: str = "application/json") -> None:
         data = payload.encode() if isinstance(payload, str) else json.dumps(payload, default=str).encode()
         reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized",
-                  403: "Forbidden", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large",
+                  403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large",
                   429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
         w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
@@ -143,7 +169,9 @@ class APIServer:
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
                                                 reason=data.get("reason", ""),
-                                                expected_revision=data.get("expected_revision"))
+                                                expected_revision=data.get("expected_revision"),
+                                                evidence_ref=data.get("evidence_ref"),
+                                                approval_ref=data.get("approval_ref"))
                     if rec.state is not LifecycleState.ACTIVE:
                         await o.pool.evict(rec.key)
                     return 200, rec.to_dict(), "application/json"
@@ -152,7 +180,7 @@ class APIServer:
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=data.get("tenant", "default"), actor=actor,
                                      idempotency_key=data.get("idempotency_key") or headers.get("idempotency-key"),
-                                     timeout=data.get("timeout"), actor_id=data.get("actor_id"))
+                                     timeout=data.get("timeout"), actor_id=actor)
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
@@ -175,9 +203,14 @@ class APIServer:
                 if parts[2] == "cancel" and method == "POST":
                     return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json"
             if parts == ["approvals"]:
+                if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
+                    return 405, {"error": "method not allowed: GET /approvals lists pending, "
+                                          "POST /approvals/{id} decides"}, "application/json"
                 return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")]}, "application/json"
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
-                o.approve(parts[1], actor, bool(data.get("grant", True)), data.get("ttl", 3600))
+                if not isinstance(data.get("grant"), bool):
+                    return 400, {"error": "grant (bool) is required"}, "application/json"
+                o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600))
                 return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
             if parts == ["events"]:
                 evs = o.events.tail(min(int(qs.get("n", 100)), 5000), type_prefix=qs.get("type"),
