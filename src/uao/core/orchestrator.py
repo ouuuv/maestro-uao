@@ -428,7 +428,7 @@ class Orchestrator:
         if run is None or run.status in (WorkflowStatus.SUCCEEDED, WorkflowStatus.FAILED, WorkflowStatus.CANCELED):
             return False
         self.events.emit("workflow.cancel_requested", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         actor=actor)
+                         tenant=run.tenant, actor=actor)
         if run.runner:
             run.runner.cancel()
             try:
@@ -457,7 +457,7 @@ class Orchestrator:
             run.tasks[tid] = ts
         self._runs[workflow_id] = run
         self.events.emit("workflow.resumed", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         trace_id=run.trace_id)
+                         tenant=run.tenant, trace_id=run.trace_id)
         run.runner = asyncio.create_task(self._execute(run))
         return run
 
