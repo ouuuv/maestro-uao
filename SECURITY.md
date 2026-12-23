@@ -11,9 +11,7 @@ Please include: affected version/commit, component (control plane, worker, OT ga
 
 | Version | Supported |
 |---|---|
-| `main` (unreleased) | Yes — fixes land here first |
-| 0.2.x | Yes, once released |
-| 0.1.0 | Best effort only (single-process prototype; superseded by the distributed runtime) |
+| `main` (unreleased) | Best effort only; no tagged release exists yet and production readiness is not claimed (see docs/BLOCKERS.md) |
 
 ## Response targets (best effort, maintainers are not a staffed SOC)
 
@@ -31,7 +29,7 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 
 ## Scope notes
 
-- Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. Secret scanning and push protection are enabled on this repository.
+- Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. GitHub secret scanning / push protection status must be confirmed by the repository owner in repository settings; this document does not claim them. The in-repository supply-chain scan below runs regardless.
 - Imported capabilities are untrusted until they pass the lifecycle gates (Discover → Quarantine → Inspect → Validate → Test in isolation → Approve → Activate).
 - The API refuses to bind a non-loopback host without `UAO_API_TOKENS` unless `--allow-anonymous` is passed explicitly; loopback without tokens is anonymous local access with a warning.
 - Gated capabilities (process, MCP-stdio including the `mcp` alias, and HTTP-family) require inspection evidence and an approver different from the registrar, with references citing the exact manifest digest (a digest-citing string from a second actor, not yet a queryable evidence record). Process and MCP commands are content-pinned (`entrypoint.script_sha256`, rechecked at invoke), `pass_env` passes only operator-allow-listed names, manifest `cwd` is ignored, and execution is bwrap-isolated or refused unless the operator explicitly declares trusted host code (`UAO_PROCESS_TRUSTED_HOST_EXEC=1`). Manifest `auth_profile: env:NAME` resolves only for operator-allow-listed names (`UAO_AUTH_ENV_ALLOWLIST`); server-owned secrets never resolve through a manifest. There are no API roles yet: any valid token can call every endpoint.
