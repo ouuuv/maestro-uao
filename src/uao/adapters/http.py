@@ -23,6 +23,11 @@ _METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254", "fd00:ec2::254
                    "100.100.100.200"}
 _METADATA_IPS = {ipaddress.ip_address(h) for h in _METADATA_HOSTS
                  if h not in ("metadata.google.internal",)}
+# Ranges blocked explicitly, independent of ipaddress registry semantics
+# (which vary by Python version): CGNAT shared address space, and the
+# deprecated 6to4 relay anycast range, which ipaddress reports as global.
+_BLOCKED_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"),
+                     ipaddress.ip_network("192.88.99.0/24"))
 
 
 def _normalize_ip(raw: str):
@@ -67,8 +72,14 @@ def guard_url(url: str, network: Any) -> list[str]:
         if ip in _METADATA_IPS or ip.is_link_local:
             raise UAOError(ErrorCategory.SECURITY_BLOCK,
                            f"{host!r} resolves to a metadata/link-local address", retryable=False)
-        if not policy.get("allow_private") and (ip.is_private or ip.is_loopback
-                                                or ip.is_reserved or ip.is_multicast):
+        # Require a globally routable address: CGNAT 100.64.0.0/10 is
+        # neither is_private nor is_global, so the explicit flags alone
+        # let it through. The flags stay because multicast (and the NAT64
+        # well-known prefix) report is_global=True.
+        if not policy.get("allow_private") and (
+                not ip.is_global or ip.is_private or ip.is_loopback
+                or ip.is_reserved or ip.is_multicast
+                or any(ip in net for net in _BLOCKED_NETWORKS)):
             raise UAOError(ErrorCategory.SECURITY_BLOCK, f"{host!r} resolves to a private address",
                            retryable=False)
         if str(ip) not in pinned:
