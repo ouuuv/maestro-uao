@@ -8,7 +8,7 @@
 >
 > **ضمانة الآثار الجانبية:** النواة داخل العملية تمنع التكرار بمفتاح idempotency وsingle-flight. في المستوى الموزع التسليم at-least-once، والحماية بمفتاح idempotency لكل مهمة وسجل آثار (`effects`)، و**exactly-once غير مدّعى** — كما يعلن `src/uao/distributed/service.py` صراحة.
 >
-> **وعد صريح وحدود صريحة:** لا يوجد نظام يضمن "صفر أخطاء". ما يضمنه Maestro هو أن كل فشل **يُصنَّف** (12 فئة، تعدادها في `src/uao/core/types.py` هو العقد) و**يُحتوى** (مهلة، إعادة محاولة آمنة، قاطع دائرة، bulkhead، fallback) و**يُسجَّل** في سجل أحداث مقاوم للعبث، وأن استهلاك الموارد **محدود ومتناسب** مع العمل النشط لا مع حجم الأسطول. الأرقام الفعلية في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
+> **وعد صريح وحدود صريحة:** لا يوجد نظام يضمن "صفر أخطاء". ما يضمنه Maestro هو أن كل فشل **يُصنَّف** (12 فئة، تعدادها في `src/uao/core/types.py` هو العقد) و**يُحتوى** (مهلة، إعادة محاولة آمنة، قاطع دائرة، bulkhead، fallback) و**يُسجَّل** في سجل أحداث بسلسلة تجزئة داخلية (HMAC-SHA256 عند ضبط `UAO_EVENT_HMAC_KEY` بمفتاح خارج قاعدة البيانات؛ بلا مفتاح يكشف التعديل الساذج فقط)، وأن استهلاك الموارد **محدود ومتناسب** مع العمل النشط لا مع حجم الأسطول. الأرقام الفعلية في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
 ## لماذا يتسع للملايين
 
@@ -112,7 +112,7 @@ uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 
 ## دورة حياة القدرة
 
-`DISCOVERED → QUARANTINED → INSPECTED → TESTED → APPROVED → ACTIVE` ثم `DEGRADED / SUSPENDED / DEPRECATED / RETIRED / REJECTED`. لا يُستدعى إلا `ACTIVE`. الاستيراد الخارجي لا يُفعَّل أبدًا تلقائيًا، والموافقة يجب أن تكون من شخص غير المستورد.
+`DISCOVERED → QUARANTINED → INSPECTED → TESTED → APPROVED → ACTIVE` ثم `DEGRADED / SUSPENDED / DEPRECATED / RETIRED / REJECTED`. لا يُستدعى إلا `ACTIVE`. الاستيراد الخارجي لا يُفعَّل أبدًا تلقائيًا، ولقدرات العمليات (`process-json-stdio`) الموافقة يجب أن تكون من شخص غير المسجِّل، مع مرجع دليل فحص ومرجع اعتماد وأمر ضمن قائمة سماح.
 
 ## الاختبار
 

@@ -31,6 +31,9 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 
 - Secrets must be referenced (e.g. `env:NAME`, `file:/run/secrets/...`), never stored in manifests, configs, logs or Git. GitHub secret scanning / push protection status must be confirmed by the repository owner in repository settings; this document does not claim them. The in-repository supply-chain scan below runs regardless.
 - Imported capabilities are untrusted until they pass the lifecycle gates (Discover → Quarantine → Inspect → Validate → Test in isolation → Approve → Activate).
+- The API refuses to bind a non-loopback host without `UAO_API_TOKENS` unless `--allow-anonymous` is passed explicitly; loopback without tokens is anonymous local access with a warning.
+- Gated capabilities (process, MCP-stdio including the `mcp` alias, and HTTP-family) require inspection evidence and an approver different from the registrar, with references citing the exact manifest digest (a digest-citing string from a second actor, not yet a queryable evidence record). Process and MCP commands are content-pinned (`entrypoint.script_sha256`, rechecked at invoke), `pass_env` passes only operator-allow-listed names, manifest `cwd` is ignored, and execution is bwrap-isolated or refused unless the operator explicitly declares trusted host code (`UAO_PROCESS_TRUSTED_HOST_EXEC=1`). Manifest `auth_profile: env:NAME` resolves only for operator-allow-listed names (`UAO_AUTH_ENV_ALLOWLIST`); server-owned secrets never resolve through a manifest. There are no API roles yet: any valid token can call every endpoint.
+- The event log is an internal hash chain; it is HMAC-SHA256 only when `UAO_EVENT_HMAC_KEY` is set with a key managed outside the database, and with a key configured an algorithm-downgraded/forged chain fails verification. Without a key it detects naive edits only and is not a tamper-proof audit log.
 
 ## Supply chain
 
