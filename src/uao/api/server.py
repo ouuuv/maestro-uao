@@ -31,22 +31,6 @@ token. Binding a non-loopback host without tokens refuses to start (fail
 closed, C-001) unless ``allow_anonymous=True`` is passed explicitly;
 loopback without tokens starts with a warning, actor ``"local"`` and the
 single tenant ``"default"``.
-
-Read/control paths after creation are tenant-filtered (A23-H-003): workflow
-lists, events and pending approvals show only the token tenant's, and a
-workflow or approval id belonging to another tenant answers 404 -- never
-403 -- so its existence is not revealed; resume checks the tenant before
-resuming. Capabilities are a shared catalog: entries whose manifest
-``permissions.tenants`` restricts them to other tenants are hidden (404 by
-key). ``/stats`` counts attributable to a tenant (workflows, pending
-approvals, visible capabilities) are tenant-scoped, while pool/inflight/
-event-sequence figures and ``/metrics`` remain global operational
-aggregates with no tenant labels -- that is a deliberate decision, not an
-oversight; per-tenant metrics would need tenant labels, a separate change.
-Registering a capability or changing its lifecycle state still acts on the
-shared catalog for any authenticated tenant: there are no API roles yet
-(RBAC is a separate, later branch), so that residual is documented, not
-closed here.
 """
 from __future__ import annotations
 
@@ -200,31 +184,18 @@ class APIServer:
             if parts == ["metrics"]:
                 return 200, o.metrics.prometheus(), "text/plain; version=0.0.4"
             if parts == ["stats"]:
-                st = o.stats()
-                st["workflows"] = sum(1 for r in o.runs() if r.tenant == tenant)
-                st["pending_approvals"] = sum(
-                    1 for a in o.policy.approvals("PENDING") if a.tenant == tenant)
-                st["capabilities"] = sum(
-                    1 for r in o.registry.search(limit=max(len(o.registry), 1))
-                    if r.tenants is None or tenant in r.tenants)
-                return 200, st, "application/json"
+                return 200, o.stats(), "application/json"
             if parts and parts[0] == "capabilities":
                 if len(parts) == 1 and method == "GET":
                     recs = o.registry.search(kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
-                                             text=qs.get("q"), offset=0,
-                                             limit=max(len(o.registry), 1))
-                    visible = [r for r in recs if r.tenants is None or tenant in r.tenants]
-                    offset = int(qs.get("offset", 0))
-                    limit = min(int(qs.get("limit", 50)), 1000)
-                    return 200, {"items": [r.to_dict() for r in visible[offset:offset + limit]],
-                                 "total": len(visible)}, "application/json"
+                                             text=qs.get("q"), offset=int(qs.get("offset", 0)),
+                                             limit=min(int(qs.get("limit", 50)), 1000))
+                    return 200, {"items": [r.to_dict() for r in recs], "total": len(o.registry)}, "application/json"
                 if len(parts) == 1 and method == "POST":
                     rec = o.registry.register(data["manifest"], actor=actor)
                     return 201, rec.to_dict(), "application/json"
                 if len(parts) == 2 and method == "GET":
                     rec = o.registry.get(parts[1])
-                    if rec.tenants is not None and tenant not in rec.tenants:
-                        return 404, {"error": "capability not found"}, "application/json"
                     return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json"
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
@@ -256,20 +227,13 @@ class APIServer:
                         await run.done.wait()
                     return 202, run.to_dict(include_plan=False), "application/json"
                 if len(parts) == 1:
-                    own = [r for r in o.runs() if r.tenant == tenant]
                     return 200, {"items": [{"id": r.id, "status": r.status.value, "goal": r.plan.goal}
-                                           for r in own[-500:]]}, "application/json"
+                                           for r in o.runs()[-500:]]}, "application/json"
                 run = o.get_run(parts[1])
                 if len(parts) == 3 and parts[2] == "resume" and method == "POST":
-                    # Tenant check before resuming, from the live run or its
-                    # checkpoint; another tenant's id is 404, not 403.
-                    owner = run.tenant if run is not None else (
-                        (o.store.get("workflow", parts[1]) or {}).get("tenant"))
-                    if owner != tenant:
-                        return 404, {"error": "workflow not found"}, "application/json"
                     run = await o.resume(parts[1])
                     return 202, run.to_dict(include_plan=False), "application/json"
-                if run is None or run.tenant != tenant:
+                if run is None:
                     return 404, {"error": "workflow not found"}, "application/json"
                 if len(parts) == 2:
                     return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json"
@@ -279,33 +243,15 @@ class APIServer:
                 if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
                     return 405, {"error": "method not allowed: GET /approvals lists pending, "
                                           "POST /approvals/{id} decides"}, "application/json"
-                return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")
-                                       if a.tenant == tenant]}, "application/json"
+                return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")]}, "application/json"
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
                 if not isinstance(data.get("grant"), bool):
                     return 400, {"error": "grant (bool) is required"}, "application/json"
-                try:
-                    approval = o.policy.get_approval(parts[1])
-                except KeyError:
-                    approval = None
-                if approval is None or approval.tenant != tenant:
-                    return 404, {"error": "approval not found"}, "application/json"
                 o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600))
                 return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
             if parts == ["events"]:
-                n = min(int(qs.get("n", 100)), 5000)
-                evs = []
-                for e in reversed(list(o.events)):
-                    if e.tenant != tenant:
-                        continue
-                    if qs.get("type") and not e.type.startswith(qs["type"]):
-                        continue
-                    if qs.get("workflow") and e.workflow_id != qs["workflow"]:
-                        continue
-                    evs.append(e)
-                    if len(evs) >= n:
-                        break
-                evs.reverse()
+                evs = o.events.tail(min(int(qs.get("n", 100)), 5000), type_prefix=qs.get("type"),
+                                    workflow_id=qs.get("workflow"))
                 return 200, {"items": [e.to_dict() for e in evs]}, "application/json"
             return 404, {"error": "not found"}, "application/json"
         except UAOError as e:
