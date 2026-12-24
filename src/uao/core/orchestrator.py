@@ -172,7 +172,9 @@ class Orchestrator:
         q = query or Query(capability_id=capability, operation=operation)
         if q.operation is None:
             q.operation = operation
-        q.tenant = q.tenant or tenant
+        # The tenant is the caller's bound identity, never caller-declared:
+        # a query carrying another tenant must not widen selection.
+        q.tenant = tenant
         q.limit = max(q.limit, 1 + (self.config.max_fallbacks if fallback else 0))
         try:
             candidates = self.registry.select(q)
@@ -233,9 +235,21 @@ class Orchestrator:
         if op is None:
             return fail(UAOError(ErrorCategory.UNSUPPORTED_OPERATION,
                                  f"{rec.key} has no operation {operation!r}", retryable=False))
+        # A238-C-011 defense in depth: selection filters by tenant, and
+        # execution re-checks, so no candidate source can run a capability
+        # restricted to other tenants.
+        if rec.tenants is not None and tenant not in rec.tenants:
+            return fail(UAOError(ErrorCategory.AUTHORIZATION,
+                                 "capability is restricted to other tenants",
+                                 code="tenant_restricted", retryable=False))
         # ---- policy (outside the model, cannot be overridden by context)
+        import hashlib as _hashlib
+        import json as _json
+        _digest = "sha256:" + _hashlib.sha256(_json.dumps(
+            {"capability": rec.key, "operation": operation, "input": input},
+            sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         preq = PolicyRequest(tenant, actor, rec.key, rec.capability_id, operation, rec.risk, rec.kind.value,
-                             manifest.permissions)
+                             manifest.permissions, input_digest=_digest)
         decision = self.policy.evaluate(preq, task_id)
         prov["policy_version"] = decision.policy_version
         if decision.effect is Effect.DENY:
@@ -325,7 +339,15 @@ class Orchestrator:
             except UAOError as e:
                 err = e
             except asyncio.TimeoutError:
-                err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                # wait_for may fire after the request was sent (socket timeouts are
+                # per-operation idle, and the worker thread keeps running), so for
+                # a non-idempotent operation the outcome is unknown, not retryable.
+                if op.idempotent:
+                    err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                else:
+                    err = UAOError(ErrorCategory.UNKNOWN,
+                                   f"{rec.key}.{operation} exceeded {timeout}s; outcome unknown",
+                                   code="outcome_unknown", retryable=False)
             except Exception as e:  # unclassified -> UNKNOWN, diagnostic kept privately
                 ref = new_id("diag_")
                 self._diagnostics[ref] = redact("".join(traceback.format_exception(e))[-4000:])
@@ -381,8 +403,22 @@ class Orchestrator:
                      workflow_id: str | None = None) -> WorkflowRun:
         p = plan if isinstance(plan, Plan) else Plan.from_dict(plan, max_tasks=self.config.max_plan_tasks)
         wid = workflow_id or new_id("wf_")
-        if wid in self._runs:
-            return self._runs[wid]  # idempotent submit
+        existing = self._runs.get(wid)
+        if existing is not None:
+            if existing.tenant != tenant:
+                # A238-C-001: ids are one global space and same-tenant
+                # resubmit is idempotent, but a cross-tenant collision
+                # must never return (or reveal) the other tenant's run.
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                               code="workflow_not_found", retryable=False)
+            return existing  # idempotent submit
+        if workflow_id:
+            snap = self.store.get("workflow", wid)
+            if snap is not None and snap.get("tenant") != tenant:
+                # Same collision against a checkpoint (post-restart): do
+                # not overwrite or read another tenant's checkpoint.
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                               code="workflow_not_found", retryable=False)
         run = WorkflowRun(wid, p, tenant, actor, inputs or {},
                           deadline=(time.time() + deadline) if deadline else None)
         for tid in p.order:
@@ -415,7 +451,7 @@ class Orchestrator:
         if run is None or run.status in (WorkflowStatus.SUCCEEDED, WorkflowStatus.FAILED, WorkflowStatus.CANCELED):
             return False
         self.events.emit("workflow.cancel_requested", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         actor=actor)
+                         tenant=run.tenant, actor=actor)
         if run.runner:
             run.runner.cancel()
             try:
@@ -444,7 +480,7 @@ class Orchestrator:
             run.tasks[tid] = ts
         self._runs[workflow_id] = run
         self.events.emit("workflow.resumed", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         trace_id=run.trace_id)
+                         tenant=run.tenant, trace_id=run.trace_id)
         run.runner = asyncio.create_task(self._execute(run))
         return run
 
@@ -656,7 +692,8 @@ class Orchestrator:
         checks, and every task must resolve to an ACTIVE capability.
         """
         catalog = [{"capability": r.capability_id, "operations": list(r.ops), "kind": r.kind.value,
-                    "tags": sorted(r.tags)} for r in self.registry.search(state="ACTIVE", limit=200)]
+                    "tags": sorted(r.tags)} for r in self.registry.search(state="ACTIVE", limit=200)
+                   if r.tenants is None or tenant in r.tenants]
         env = await self.invoke(planner, "plan", {"goal": goal, "catalog": catalog, "context": context or {}},
                                 tenant=tenant, actor=actor)
         if not env.ok:

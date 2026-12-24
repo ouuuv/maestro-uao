@@ -1,8 +1,12 @@
 """Append-only, hash-chained event log + in-process pub/sub (CloudEvents-shaped).
 
 * Every state change produces an :class:`Event`.
-* Each event carries the hash of its predecessor, so tampering with history
-  is detectable via :meth:`EventLog.verify`.
+* Each event carries the hash of its predecessor, so naive tampering with
+  history is detectable via :meth:`EventLog.verify`. With
+  ``UAO_EVENT_HMAC_KEY`` set (key managed outside the database) hashes are
+  HMAC-SHA256 and a forged chain with recomputed unkeyed hashes fails
+  verification (C-004); without a key this is an internal hash chain,
+  not a tamper-proof audit log.
 * The in-memory log is a bounded ring (constant memory); durable persistence
   is delegated to a :class:`~uao.core.store.StateStore` sink (outbox pattern).
 """
@@ -10,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -39,6 +45,7 @@ class Event:
     hash: str = ""
     specversion: str = "1.0"
     schema_version: str = "1"
+    hash_alg: str = "sha256"
 
     def body(self) -> dict[str, Any]:
         return {"specversion": self.specversion, "id": self.id, "type": self.type,
@@ -46,14 +53,16 @@ class Event:
                 "tenant": self.tenant, "workflow_id": self.workflow_id, "task_id": self.task_id,
                 "trace_id": self.trace_id, "actor": self.actor, "seq": self.seq,
                 "schema_version": self.schema_version, "data": self.data,
-                "prev_hash": self.prev_hash}
+                "prev_hash": self.prev_hash, "hash_alg": self.hash_alg}
 
-    def compute_hash(self) -> str:
-        blob = json.dumps(self.body(), sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(blob.encode()).hexdigest()
+    def compute_hash(self, key: bytes | None = None) -> str:
+        blob = json.dumps(self.body(), sort_keys=True, separators=(",", ":"), default=str).encode()
+        if key:
+            return hmac.new(key, blob, hashlib.sha256).hexdigest()
+        return hashlib.sha256(blob).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
-        d = self.body()
+        d = self.body()  # includes hash_alg: persisted, never dropped
         d["hash"] = self.hash
         return d
 
@@ -61,7 +70,10 @@ class Event:
 class EventLog:
     """Hash-chained append-only log with bounded in-memory retention."""
 
-    def __init__(self, retention: int = 100_000, sink: Callable[[Event], None] | None = None):
+    def __init__(self, retention: int = 100_000, sink: Callable[[Event], None] | None = None,
+                 hmac_key: bytes | str | None = None):
+        key = hmac_key if hmac_key is not None else os.environ.get("UAO_EVENT_HMAC_KEY", "")
+        self._hmac_key = key.encode() if isinstance(key, str) else (key or None)
         self._ring: deque[Event] = deque(maxlen=retention)
         self._seq = 0
         self._last_hash = "0" * 64
@@ -92,7 +104,8 @@ class EventLog:
         self._seq += 1
         ev.seq = self._seq
         ev.prev_hash = self._last_hash
-        ev.hash = ev.compute_hash()
+        ev.hash_alg = "hmac-sha256" if self._hmac_key else "sha256"
+        ev.hash = ev.compute_hash(self._hmac_key)
         self._last_hash = ev.hash
         self._ring.append(ev)
         self._dedup[ev.id] = None
@@ -139,13 +152,34 @@ class EventLog:
         return len(self._ring)
 
     @staticmethod
-    def verify(events: Iterable[Event]) -> bool:
-        """Verify the hash chain over a contiguous window of events."""
+    def verify(events: Iterable[Event], hmac_key: bytes | str | None = None) -> bool:
+        """Verify the hash chain over a contiguous window of events.
+
+        The algorithm is not attacker-chosen: when a key is configured
+        (explicit or ``UAO_EVENT_HMAC_KEY``) every event must be
+        ``hmac-sha256`` -- flipping ``hash_alg`` to ``sha256`` and
+        recomputing unkeyed hashes fails. Without a key, only a plain
+        ``sha256`` chain verifies, and it proves internal consistency
+        only, not authenticity.
+        """
+        key = hmac_key if hmac_key is not None else os.environ.get("UAO_EVENT_HMAC_KEY", "")
+        key_b = key.encode() if isinstance(key, str) else (key or None)
         prev: str | None = None
+        prev_seq: int | None = None
         for ev in events:
-            if ev.hash != ev.compute_hash():
-                return False
+            if key_b:
+                if ev.hash_alg != "hmac-sha256":
+                    return False
+                if not hmac.compare_digest(ev.hash, ev.compute_hash(key_b)):
+                    return False
+            else:
+                if ev.hash_alg != "sha256":
+                    return False
+                if not hmac.compare_digest(ev.hash, ev.compute_hash()):
+                    return False
             if prev is not None and ev.prev_hash != prev:
                 return False
-            prev = ev.hash
+            if prev_seq is not None and ev.seq != prev_seq + 1:
+                return False
+            prev, prev_seq = ev.hash, ev.seq
         return True

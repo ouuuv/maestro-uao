@@ -17,8 +17,10 @@ Design for scale (see docs/adr/0002-registry-at-scale.md):
 """
 from __future__ import annotations
 
+import hashlib
 import heapq
 import itertools
+import os
 import json
 import re
 import sys
@@ -80,7 +82,8 @@ class CapabilityRecord:
     """Hot-index record. Deliberately tiny: ~10 pointer-sized fields."""
 
     __slots__ = ("key", "capability_id", "version", "kind", "state", "risk", "tags", "ops",
-                 "revision", "owner", "protocol", "cost", "weight", "health", "tenants")
+                 "revision", "owner", "protocol", "cost", "weight", "health", "tenants",
+                 "registered_by", "evidence_ref", "approval_ref")
 
     def __init__(self, m: Manifest):
         self.key = _intern(m.key)
@@ -99,6 +102,9 @@ class CapabilityRecord:
         self.health: HealthStats | None = None
         tenants = m.permissions.get("tenants") if m.permissions else None
         self.tenants = frozenset(tenants) if tenants else None  # None == all tenants
+        self.registered_by = ""
+        self.evidence_ref = ""
+        self.approval_ref = ""
 
     def stats(self) -> HealthStats:
         if self.health is None:
@@ -110,6 +116,8 @@ class CapabilityRecord:
                 "kind": self.kind.value, "state": self.state.value, "risk_class": self.risk.value,
                 "tags": sorted(self.tags), "operations": list(self.ops), "revision": self.revision,
                 "owner": self.owner, "protocol": self.protocol, "cost_per_call": self.cost,
+                "registered_by": self.registered_by, "evidence_ref": self.evidence_ref,
+                "approval_ref": self.approval_ref,
                 "health": self.health.to_dict() if self.health else None}
 
 
@@ -210,6 +218,54 @@ class Candidate:
         return {"key": self.record.key, "score": round(self.score, 6), "reasons": self.reasons}
 
 
+PROCESS_PROTOCOLS = ("process-json-stdio", "cli-json")
+# MCP stdio spawns a host command exactly like process: same lifecycle
+# triple, command allow-list/content pin, pass_env and isolation controls.
+# The "mcp" alias is served by the same connector and is gated identically.
+EXEC_PROTOCOLS = PROCESS_PROTOCOLS + ("mcp-stdio", "mcp")
+# Protocols whose activation grants code execution or network reach:
+# lifecycle separation applies to all of them, not process alone.
+GATED_PROTOCOLS = EXEC_PROTOCOLS + ("http-json", "rest", "openapi",
+                                    "openai-chat", "model-openai", "a2a", "a2a-jsonrpc")
+
+
+def _file_sha256(path: str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def process_command_allowed(command: Any, entrypoint: dict[str, Any] | None = None) -> bool:
+    """Allow-list for process entrypoints (C-002/C-003), content-bound.
+
+    Default: the platform Python interpreter (``{python}``) running a
+    script file whose SHA-256 is pinned in ``entrypoint.script_sha256``
+    -- no ``-c``/``-m`` free-form code, no shells, and a script edited
+    after approval no longer matches, so approval cannot be reused for
+    different content (TOCTOU). Operators may extend the list with exact
+    argv[0] paths in ``UAO_PROCESS_COMMAND_ALLOWLIST``; those binaries
+    must likewise be pinned via ``entrypoint.command_sha256``.
+    """
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) for c in command):
+        return False
+    ep = entrypoint or {}
+    extra = {p.strip() for p in os.environ.get("UAO_PROCESS_COMMAND_ALLOWLIST", "").split(",") if p.strip()}
+    if command[0] in extra:
+        pinned = ep.get("command_sha256")
+        return bool(pinned) and _file_sha256(command[0]) == pinned
+    if command[0] in ("{python}", sys.executable):
+        if len(command) < 2 or command[1].startswith("-"):
+            return False
+        pinned = ep.get("script_sha256")
+        return bool(pinned) and _file_sha256(command[1]) == pinned
+    return False
+
+
 class CapabilityRegistry:
     """Source of truth for capability identity, version, lifecycle and health."""
 
@@ -245,6 +301,7 @@ class CapabilityRegistry:
                                "(versions are immutable; publish a new version)",
                                code="duplicate_capability", retryable=False)
             rec = CapabilityRecord(m)
+            rec.registered_by = actor
             self.manifests.put(m)
             self._records[rec.key] = rec
             cur = self._by_id.get(rec.capability_id)
@@ -266,10 +323,11 @@ class CapabilityRegistry:
                              data={"digest": m.digest, "kind": rec.kind.value})
         if activate:
             for st in ACTIVATION_PATH:
-                self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit)
+                self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit,
+                                trusted=True)
         return rec
 
-    def register_many(self, manifests: Iterable[Manifest], *, activate: bool = True,
+    def register_many(self, manifests: Iterable[Manifest], *, activate: bool = False,
                       factory: Callable[..., Any] | None = None) -> int:
         """Bulk registration for large fleets (one summary event instead of N*6)."""
         n = 0
@@ -285,7 +343,9 @@ class CapabilityRegistry:
         return n
 
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
-                   expected_revision: int | None = None, emit: bool = True) -> CapabilityRecord:
+                   expected_revision: int | None = None, emit: bool = True,
+                   evidence_ref: str | None = None, approval_ref: str | None = None,
+                   trusted: bool = False) -> CapabilityRecord:
         with self._lock:
             rec = self.get(key)
             if expected_revision is not None and rec.revision != expected_revision:
@@ -294,6 +354,48 @@ class CapabilityRegistry:
                                f"found {rec.revision}", code="revision_conflict")
             src = rec.state
             check_capability_transition(src, to)
+            if rec.protocol in GATED_PROTOCOLS and not trusted:
+                # Lifecycle triple (C-002/C-003): inspection evidence and
+                # approval reference are bound to the exact manifest digest
+                # and must be supplied at the gate by someone other than
+                # the registrar -- planted or fabricated strings from the
+                # registrar never count, and refs are recorded only after
+                # every check passes.
+                manifest = self.manifests.get(key)
+                digest = manifest.digest
+                if to is LifecycleState.TESTED:
+                    if actor == rec.registered_by:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "registrar cannot mark their own capability TESTED",
+                                       code="self_approval", retryable=False)
+                    if not evidence_ref or digest not in evidence_ref:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "evidence_ref must cite the manifest digest it inspected",
+                                       code="evidence_required", retryable=False)
+                if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE):
+                    if actor == rec.registered_by:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "registrar cannot approve/activate their own capability",
+                                       code="self_approval", retryable=False)
+                    if not rec.evidence_ref:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "capability requires recorded inspection evidence",
+                                       code="evidence_required", retryable=False)
+                    ref = approval_ref or rec.approval_ref
+                    if not ref or digest not in ref:
+                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                       "approval_ref must cite the manifest digest approved",
+                                       code="approval_ref_required", retryable=False)
+                    if rec.protocol in EXEC_PROTOCOLS:
+                        ep = manifest.entrypoint or {}
+                        if not process_command_allowed(ep.get("command"), ep):
+                            raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                           "entrypoint.command is not allow-listed/content-pinned",
+                                           code="command_not_allowlisted", retryable=False)
+                if to is LifecycleState.TESTED:
+                    rec.evidence_ref = evidence_ref or ""
+                if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE) and approval_ref:
+                    rec.approval_ref = approval_ref
             rec.state = to
             rec.revision += 1
             if to is LifecycleState.ACTIVE:
@@ -410,6 +512,12 @@ class CapabilityRegistry:
         """Rank ACTIVE capabilities for a request. Explainable and bounded."""
         if q.capability_id:
             rec = self.resolve(q.capability_id)
+            # A238-C-011: the explicit path applies the same tenant
+            # restriction as search; a restricted capability is simply
+            # not a candidate for another tenant (no existence signal
+            # beyond the ordinary no-candidate outcome).
+            if q.tenant and rec.tenants is not None and q.tenant not in rec.tenants:
+                return []
             return [Candidate(rec, 1.0, ["explicit capability"])]
         sets: list[set[str]] = [self._active]
         if q.operation:
