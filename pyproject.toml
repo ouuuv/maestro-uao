@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "maestro-uao"
 version = "0.1.0"
-description = "Universal Adaptive Orchestrator: one logical core that coordinates millions of agents, models and tools."
+description = "Maestro UAO: one logical core for registering and coordinating agents, models and tools at measured scale (1M addressable capabilities, 10k active agents, 1k live connectors)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
