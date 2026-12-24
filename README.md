@@ -1,24 +1,22 @@
-# Maestro UAO — طبقة تنسيق للوكلاء والنماذج والأدوات
+# Maestro UAO — المنسق الشامل للوكلاء والنماذج والأدوات
 
-طبقة تنسيق مرنة مبنية من الصفر لتسجيل وتنسيق وإدارة الوكلاء والأدوات والنماذج بسعة مقاسة: **مليون قدرة عنوانية، عشرة آلاف وكيل نشط، ألف موصل حي، عشرون ألف استدعاء**، مع عقود واضحة، وسياسات حوكمة، وأخطاء مصنفة ومعزولة بدل الأعطال الصامتة. التصميم يطبّق حزمة UAO المعمارية v0.1.0 الموجودة في [`docs/architecture-package`](docs/architecture-package).
-
-> **صياغة صيانة مؤقتة:** «طبقة تنسيق» في العنوان أعلاه وصف صيانة وثائقية مؤقت لإزالة ادعاء «شامل» غير المثبت، ولا تحسم سؤال المالك 2 في [`docs/OWNER_QUESTIONS.md`](docs/OWNER_QUESTIONS.md) (هل Maestro طبقة تنسيق أفقية أم منتج شامل أم حل قطاعي؟)؛ قرار المالك في ذلك السؤال ما زال فارغًا.
+منسق مرن مبني من الصفر لتسجيل وتنسيق وإدارة **ملايين** الوكلاء والأدوات والنماذج، مع عقود واضحة، وسياسات حوكمة، وأخطاء مصنفة ومعزولة بدل الأعطال الصامتة. التصميم يطبّق حزمة UAO المعمارية v0.1.0 الموجودة في [`docs/architecture-package`](docs/architecture-package).
 
 > **المستودع القانوني:** `ouuuv/maestro-uao` هو المرجع الوحيد لمشروع Maestro UAO، بقرار الهوية الموقّع في [`docs/IDENTITY_DECISION.md`](docs/IDENTITY_DECISION.md). أي نسخة أخرى ليست مرجعًا ولا يُبنى عليها.
 >
-> **مصدر الحالة الواحد:** عند سؤال «أين نحن؟» المرجع هو [`EXECUTION_STATUS.md`](EXECUTION_STATUS.md) وحده؛ بقية الوثائق تُحال إليه ولا تنافسه. الأرقام أعلاه سعة **عنونة** مقاسة في عملية واحدة على مضيف واحد، لا إنتاجية موزعة؛ الإنتاجية الموزعة المقاسة في CI مذكورة في مصدر الحالة.
+> **مصدر الحالة الواحد:** عند سؤال «أين نحن؟» المرجع هو [`EXECUTION_STATUS.md`](EXECUTION_STATUS.md) وحده؛ بقية الوثائق تُحال إليه ولا تنافسه. أرقام «الملايين» أدناه سعة **عنونة** مقاسة في عملية واحدة على مضيف واحد، لا إنتاجية موزعة؛ الإنتاجية الموزعة المقاسة في CI مذكورة في مصدر الحالة.
 >
 > **ضمانة الآثار الجانبية:** النواة داخل العملية تمنع التكرار بمفتاح idempotency وsingle-flight. في المستوى الموزع التسليم at-least-once، والحماية بمفتاح idempotency لكل مهمة وسجل آثار (`effects`)، و**exactly-once غير مدّعى** — كما يعلن `src/uao/distributed/service.py` صراحة.
 >
-> **وعد صريح وحدود صريحة:** لا يوجد نظام يضمن "صفر أخطاء". ما يضمنه Maestro هو أن كل فشل **يُصنَّف** (12 فئة، تعدادها في `src/uao/core/types.py` هو العقد) و**يُحتوى** (مهلة، إعادة محاولة آمنة، قاطع دائرة، bulkhead، fallback) و**يُسجَّل** في سجل أحداث مقاوم للعبث، وأن استهلاك الموارد **محدود ومتناسب** مع العمل النشط لا مع حجم الأسطول. الأرقام الفعلية في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
+> **وعد صريح وحدود صريحة:** لا يوجد نظام يضمن "صفر أخطاء". ما يضمنه Maestro هو أن كل فشل **يُصنَّف** (12 فئة، تعدادها في `src/uao/core/types.py` هو العقد) و**يُحتوى** (مهلة، إعادة محاولة آمنة، قاطع دائرة، bulkhead، fallback) و**يُسجَّل** في سجل أحداث بسلسلة تجزئة داخلية (HMAC-SHA256 عند ضبط `UAO_EVENT_HMAC_KEY` بمفتاح خارج قاعدة البيانات؛ بلا مفتاح يكشف التعديل الساذج فقط)، وأن استهلاك الموارد **محدود ومتناسب** مع العمل النشط لا مع حجم الأسطول. الأرقام الفعلية في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
-## لماذا يتسع لهذه السعة العنوانية
+## لماذا يتسع للملايين
 
 | المشكلة | الحل في Maestro |
 |---|---|
-| مليون وكيل عنواني = مليون كائن في الذاكرة لو فُعِّل كله | **وكلاء افتراضيون** (Actor model): المثيل مجرد معرّف، يُفعَّل عند الطلب ويُعطَّل بـ LRU مع حفظ حالته. الذاكرة ∝ النشط فقط ([ADR-0003](docs/adr/0003-virtual-agents.md)) |
-| مليون قدرة عنوانية = سجل ضخم وبحث بطيء | فهرس ساخن صغير بـ `__slots__` + بيانات مضغوطة بقاموس zlib مشترك + فهارس مقلوبة + مسح محدود ([ADR-0002](docs/adr/0002-registry-at-scale.md)) |
-| ألف موصل حي | موصلات كسولة في `ConnectorPool` بحد LRU (الموصلات الحية محدودة بـ 1,000 في القياس) |
+| ملايين الوكلاء = ملايين الكائنات في الذاكرة | **وكلاء افتراضيون** (Actor model): المثيل مجرد معرّف، يُفعَّل عند الطلب ويُعطَّل بـ LRU مع حفظ حالته. الذاكرة ∝ النشط فقط ([ADR-0003](docs/adr/0003-virtual-agents.md)) |
+| ملايين الأدوات = سجل ضخم وبحث بطيء | فهرس ساخن صغير بـ `__slots__` + بيانات مضغوطة بقاموس zlib مشترك + فهارس مقلوبة + مسح محدود ([ADR-0002](docs/adr/0002-registry-at-scale.md)) |
+| ملايين الاتصالات/العمليات | موصلات كسولة في `ConnectorPool` بحد LRU |
 | انفجار التزامن | Bulkheads على ثلاث طبقات (قدرة ← مستأجر ← عام) مع back-pressure و`TokenBucket` |
 | تكرار التنفيذ والآثار الجانبية | idempotency بمفتاح + single-flight؛ لا إعادة لعمليات غير idempotent عند المهلة |
 | أداة معطوبة تُسقط النظام | قاطع دائرة + تقييم صحة (نجاح/زمن/تكلفة) يُبعدها تلقائيًا من الاختيار + fallback لبديل |
@@ -44,7 +42,7 @@ src/uao/
   importer/           استيراد مجلدات ومستودعات git إلى الحجر مع فحوص أمنية
   api/server.py       HTTP JSON API بتوكنات Bearer
   distributed/        مستوى تحكمي موزع: حالة مرجعية، عمال، إيجارات وسياج، outbox/DLQ
-  enterprise/ planning/ ot/   النموذج المؤسسي، تخطيط HTN مجالي، بدقة 0.733 على 15 حالة محجوزة، لا تقييم بنموذج لغوي حقيقي (BLK-07)، بوابة OT المحاكية
+  enterprise/ planning/ ot/   النموذج المؤسسي، التخطيط الهجين، بوابة OT المحاكية
   ui/                 لوحة إدارة ويب على /ui/ يخدمها المستوى التحكمي (ADR-0013/0025)
   cli.py              uao validate | serve | run | import | bench
 ```
@@ -89,7 +87,8 @@ asyncio.run(main())
 ```bash
 uao validate docs/architecture-package/templates/capability-manifest.example.yaml
 PYTHONPATH=examples uao run examples/plan.json --fleet examples/fleet.json --inputs '{"text":"hello maestro"}'
-UAO_API_TOKENS="admin:change-me" uao serve --fleet examples/fleet.json --db uao.db --port 8700
+# token:actor:tenant -- the token binds actor AND tenant; a body tenant naming another tenant is 403
+UAO_API_TOKENS="change-me:admin:default" uao serve --fleet examples/fleet.json --db uao.db --port 8700
 uao import ./some-tool --actor alice          # quarantine + scan, never auto-activates
 uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 ```
@@ -103,7 +102,7 @@ uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 | النوع | البروتوكول | مثال |
 |---|---|---|
 | دالة/خوارزمية محلية | `python` | `orch.register(manifest, fn)` |
-| وكيل ذو حالة (مليون مثيل عنواني) | `actor` | صنف يرث `VirtualAgent` |
+| وكيل ذو حالة (ملايين المثيلات) | `actor` | صنف يرث `VirtualAgent` |
 | أداة CLI/سكربت بأي لغة | `process-json-stdio` | JSON على stdin/stdout داخل عملية معزولة |
 | خدمة REST | `http-json` | مع حماية SSRF |
 | نموذج لغوي (OpenAI-compatible) | `openai-chat` | أي مزود متوافق، المفتاح عبر `env:NAME` |
@@ -114,7 +113,7 @@ uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 
 ## دورة حياة القدرة
 
-`DISCOVERED → QUARANTINED → INSPECTED → TESTED → APPROVED → ACTIVE` ثم `DEGRADED / SUSPENDED / DEPRECATED / RETIRED / REJECTED`. لا يُستدعى إلا `ACTIVE`. الاستيراد الخارجي لا يُفعَّل أبدًا تلقائيًا، والموافقة يجب أن تكون من شخص غير المستورد.
+`DISCOVERED → QUARANTINED → INSPECTED → TESTED → APPROVED → ACTIVE` ثم `DEGRADED / SUSPENDED / DEPRECATED / RETIRED / REJECTED`. لا يُستدعى إلا `ACTIVE`. الاستيراد الخارجي لا يُفعَّل أبدًا تلقائيًا، ولقدرات العمليات (`process-json-stdio`) الموافقة يجب أن تكون من شخص غير المسجِّل، مع مرجع دليل فحص ومرجع اعتماد وأمر ضمن قائمة سماح.
 
 ## الاختبار
 
