@@ -13,7 +13,6 @@ import ipaddress
 import json
 import os
 import re
-import resource
 import shutil
 import sqlite3
 import subprocess
@@ -23,6 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
+
+from ..core.limit_bootstrap import wrap as _wrap_limits
 
 
 class HandlerError(Exception):
@@ -350,15 +351,21 @@ def sandbox(ctx: TaskContext) -> Any:
     timeout = min(60.0, float(ctx.input.get("timeout_s", 10)))
     mem = int(ctx.input.get("memory_mb", 256)) * 1024 * 1024
 
-    def limits() -> None:
-        resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
-        resource.setrlimit(resource.RLIMIT_CPU, (int(timeout) + 1, int(timeout) + 1))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
-
-    cmd = sandbox_command(argv)
+    # rlimits are applied by a single-threaded wrapper process inside the
+    # sandbox, not preexec_fn (deadlock risk between fork and exec in a
+    # multithreaded worker). The wrapper interpreter must exist inside the
+    # bound /usr layout; fail closed otherwise.
+    python = next((c for c in ("/usr/bin/python3", "/bin/python3")
+                   if os.path.isfile(c) and os.access(c, os.X_OK)), None)
+    if python is None:
+        raise HandlerError("no python3 in sandbox layout for limit wrapper; refusing",
+                           category="security", retryable=False)
+    wrapped = _wrap_limits(python, {"as": mem, "cpu": int(timeout) + 1,
+                                     "fsize": 16 * 1024 * 1024}, argv)
+    cmd = sandbox_command(wrapped)
     try:
         p = subprocess.run(cmd, input=(ctx.input.get("stdin") or "").encode(), capture_output=True, timeout=timeout,
-                           env={"PATH": "/usr/bin:/bin"}, preexec_fn=limits)  # rlimits are inherited by the sandboxed child
+                           env={"PATH": "/usr/bin:/bin"})
     except subprocess.TimeoutExpired:
         raise HandlerError("sandboxed process timed out", category="timeout", retryable=False)
     return {"exit_code": p.returncode, "stdout": p.stdout[-65536:].decode(errors="replace"),

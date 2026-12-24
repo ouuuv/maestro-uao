@@ -37,7 +37,7 @@ async def test_process_connector_sandbox(monkeypatch):
     orch = Orchestrator(config=cfg())
     orch.register(manifest("proc.tool", "process-json-stdio",
                            ["reverse", "crash", "env", "garbage", {"name": "sleep", "timeout_seconds": 0.3}],
-                           entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "07dfc0508de35bc5ddc452a217827f286ca9ce0424c93e3a167210f7560169f2"},
+                           entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "c6db5440c33f4f63902f28ec8816b6f698f33a184b9156d4854b9980860e44b7"},
                            resource_limits={"memory_mb": 512, "cpu_seconds": 5}))
     assert (await orch.invoke("proc.tool", "reverse", {"text": "abc"})).output == {"text": "cba"}
     crash = await orch.invoke("proc.tool", "crash", {})
@@ -208,7 +208,7 @@ async def test_import_pipeline_full_gates(tmp_path, monkeypatch):
         monkeypatch.setenv("UAO_PROCESS_TRUSTED_HOST_EXEC", "1")
     proj = tmp_path / "proj"
     man = manifest("imported.reverse", "process-json-stdio", ["reverse"],
-                   entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "07dfc0508de35bc5ddc452a217827f286ca9ce0424c93e3a167210f7560169f2"}).to_dict()
+                   entrypoint={"command": [PY, str(FIXTURES / "proc_tool.py")], "script_sha256": "c6db5440c33f4f63902f28ec8816b6f698f33a184b9156d4854b9980860e44b7"}).to_dict()
     man["lifecycle_state"] = "ACTIVE"  # must be ignored
     _write_project(proj, man)
     (proj / "link").symlink_to("/etc/passwd")
