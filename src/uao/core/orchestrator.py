@@ -172,7 +172,9 @@ class Orchestrator:
         q = query or Query(capability_id=capability, operation=operation)
         if q.operation is None:
             q.operation = operation
-        q.tenant = q.tenant or tenant
+        # The tenant is the caller's bound identity, never caller-declared:
+        # a query carrying another tenant must not widen selection.
+        q.tenant = tenant
         q.limit = max(q.limit, 1 + (self.config.max_fallbacks if fallback else 0))
         try:
             candidates = self.registry.select(q)
@@ -233,6 +235,13 @@ class Orchestrator:
         if op is None:
             return fail(UAOError(ErrorCategory.UNSUPPORTED_OPERATION,
                                  f"{rec.key} has no operation {operation!r}", retryable=False))
+        # A238-C-011 defense in depth: selection filters by tenant, and
+        # execution re-checks, so no candidate source can run a capability
+        # restricted to other tenants.
+        if rec.tenants is not None and tenant not in rec.tenants:
+            return fail(UAOError(ErrorCategory.AUTHORIZATION,
+                                 "capability is restricted to other tenants",
+                                 code="tenant_restricted", retryable=False))
         # ---- policy (outside the model, cannot be overridden by context)
         import hashlib as _hashlib
         import json as _json
@@ -394,8 +403,22 @@ class Orchestrator:
                      workflow_id: str | None = None) -> WorkflowRun:
         p = plan if isinstance(plan, Plan) else Plan.from_dict(plan, max_tasks=self.config.max_plan_tasks)
         wid = workflow_id or new_id("wf_")
-        if wid in self._runs:
-            return self._runs[wid]  # idempotent submit
+        existing = self._runs.get(wid)
+        if existing is not None:
+            if existing.tenant != tenant:
+                # A238-C-001: ids are one global space and same-tenant
+                # resubmit is idempotent, but a cross-tenant collision
+                # must never return (or reveal) the other tenant's run.
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                               code="workflow_not_found", retryable=False)
+            return existing  # idempotent submit
+        if workflow_id:
+            snap = self.store.get("workflow", wid)
+            if snap is not None and snap.get("tenant") != tenant:
+                # Same collision against a checkpoint (post-restart): do
+                # not overwrite or read another tenant's checkpoint.
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                               code="workflow_not_found", retryable=False)
         run = WorkflowRun(wid, p, tenant, actor, inputs or {},
                           deadline=(time.time() + deadline) if deadline else None)
         for tid in p.order:
@@ -669,7 +692,8 @@ class Orchestrator:
         checks, and every task must resolve to an ACTIVE capability.
         """
         catalog = [{"capability": r.capability_id, "operations": list(r.ops), "kind": r.kind.value,
-                    "tags": sorted(r.tags)} for r in self.registry.search(state="ACTIVE", limit=200)]
+                    "tags": sorted(r.tags)} for r in self.registry.search(state="ACTIVE", limit=200)
+                   if r.tenants is None or tenant in r.tenants]
         env = await self.invoke(planner, "plan", {"goal": goal, "catalog": catalog, "context": context or {}},
                                 tenant=tenant, actor=actor)
         if not env.ok:
