@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..distributed.auth import Principal, require
+from ..distributed.auth import AuthError, Principal, require
 from ..distributed.db import Cursor, loads
 from ..distributed.service import ApiError
 from . import model
@@ -101,7 +101,7 @@ def executor(c: Cursor, svc: Any, t: dict) -> None:
             src = f"workflow/{wid}" if src == "workflow/self" else src
             dst = f"workflow/{wid}" if dst == "workflow/self" else dst
             out = model.link(svc, actor, src, str(inp.get("rel") or ""), dst, c=c)
-    except ApiError as e:
+    except AuthError as e:  # ApiError is an AuthError; require() raises the base
         svc.native_finish(c, t, "FAILED", error=f"{e.code}: {e.message}", reason=f"{cap} failed: {e.code}")
         return
     svc.native_finish(c, t, "SUCCEEDED", output=out, reason=f"{cap} applied")

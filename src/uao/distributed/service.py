@@ -1011,7 +1011,7 @@ class Service:
                 ran += 1
                 try:
                     fn(c, self, t)
-                except ApiError as e:
+                except AuthError as e:  # includes ApiError; require() raises the base
                     self.native_finish(c, t, "FAILED", error=f"{e.code}: {e.message}")
         return ran
 
