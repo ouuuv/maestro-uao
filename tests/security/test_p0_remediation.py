@@ -57,7 +57,7 @@ def test_p01_loopback_without_tokens_still_starts(monkeypatch):
 
 def test_p01_non_loopback_with_tokens_or_explicit_anonymous(monkeypatch):
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
-    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=["t:alice:default"])
+    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=["t:alice:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"])
     APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=[], allow_anonymous=True)
 
 
@@ -65,11 +65,13 @@ def test_p01_non_loopback_with_tokens_or_explicit_anonymous(monkeypatch):
 async def test_p02_auditor_sequence_ends_403_and_no_marker(tmp_path):
     marker = tmp_path / "pwned_marker"
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default", "tok-b:bob:default"])
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:
-        man = _manifest("evil.tool", "process-json-stdio",
+        # risk_class high: the C-003 protocol floor refuses a process
+        # capability declaring itself below high at token registration.
+        man = _manifest("evil.tool", "process-json-stdio", risk_class="high",
                         entrypoint={"command": ["/bin/sh", "-c", f"id > {marker}"]}).to_dict()
         code, _ = await _call(base, "POST", "/capabilities", {"manifest": man}, token="tok-a")
         assert code == 201
@@ -125,7 +127,7 @@ def test_p03_approval_for_input_a_does_not_authorize_b():
 async def test_p03_empty_approval_body_is_400():
     orch = Orchestrator()
     orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
-    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default", "tok-b:bob:default"])
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:
@@ -200,7 +202,7 @@ def test_p06_no_bwrap_refuses_even_if_unshare_exists(monkeypatch):
 async def test_post_approvals_without_id_is_405_not_a_list():
     """POST /approvals creates nothing: listing is GET, deciding is POST /approvals/{id}."""
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default"])
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:

@@ -21,7 +21,7 @@ async def test_api_end_to_end():
     orch = Orchestrator()
     orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper())
     orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
-    srv = APIServer(orch, port=0, tokens=["tok-alice:alice:default", "tok-bob:bob:default"])
+    srv = APIServer(orch, port=0, tokens=["tok-alice:alice:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-bob:bob:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
 

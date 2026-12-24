@@ -91,8 +91,9 @@ asyncio.run(main())
 ```bash
 uao validate docs/architecture-package/templates/capability-manifest.example.yaml
 PYTHONPATH=examples uao run examples/plan.json --fleet examples/fleet.json --inputs '{"text":"hello maestro"}'
-# token:actor:tenant -- the token binds actor AND tenant; a body tenant naming another tenant is 403
-UAO_API_TOKENS="change-me:admin:default" uao serve --fleet examples/fleet.json --db uao.db --port 8700
+# token:actor:tenant:scope+scope -- the token binds actor, tenant AND role scopes;
+# a body tenant naming another tenant is 403, a missing scope is 403 (ADR-0032)
+UAO_API_TOKENS="change-me:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read" uao serve --fleet examples/fleet.json --db uao.db --port 8700
 uao import ./some-tool --actor alice          # quarantine + scan, never auto-activates
 uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 ```
@@ -100,6 +101,8 @@ uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 ### HTTP API
 
 `GET /health` · `GET /stats` · `GET /metrics` · `GET|POST /capabilities` · `GET /capabilities/{key}` · `POST /capabilities/{key}/state` · `POST /invoke` · `POST|GET /workflows` · `GET /workflows/{id}` · `POST /workflows/{id}/cancel|resume` · `GET /approvals` · `POST /approvals/{id}` · `GET /events`
+
+Every route except `/health` requires one token scope (`read`, `invoke`, `capability:write`, `capability:activate`, `approval:decide`, `stats:read`); there is no admin/wildcard scope. See ADR-0032 for the model, the breaking token-format change and its migration notes.
 
 ## ربط أي شيء
 
