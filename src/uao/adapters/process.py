@@ -23,14 +23,9 @@ import sys
 import tempfile
 from typing import Any
 
+from ..core.limit_bootstrap import wrap as _wrap_limits
 from ..core.types import ErrorCategory, InvocationContext, UAOError
 from .base import Connector, redact, register_protocol
-
-try:
-    import resource
-except ImportError:  # pragma: no cover - non-POSIX
-    resource = None  # type: ignore[assignment]
-
 
 @register_protocol
 class ProcessConnector(Connector):
@@ -39,24 +34,20 @@ class ProcessConnector(Connector):
     def _limits(self) -> dict[str, Any]:
         return self.manifest.resource_limits or {}
 
-    def _preexec(self):  # pragma: no cover - runs in child
+    def _limit_spec(self) -> dict[str, Any]:
+        """rlimits for the wrapper process (no preexec_fn: it can deadlock
+        between fork and exec in a multithreaded process)."""
         lim = self._limits()
-
-        def apply() -> None:
-            os.setsid()
-            if resource is None:
-                return
-            if "cpu_seconds" in lim:
-                s = int(lim["cpu_seconds"])
-                resource.setrlimit(resource.RLIMIT_CPU, (s, s + 1))
-            if "memory_mb" in lim:
-                b = int(lim["memory_mb"]) * 1024 * 1024
-                try:
-                    resource.setrlimit(resource.RLIMIT_AS, (b, b))
-                except (ValueError, OSError):
-                    pass
-            resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-        return apply
+        spec: dict[str, Any] = {"setsid": True, "nofile": 256}
+        if os.name != "posix":
+            return {}
+        if "cpu_seconds" in lim:
+            cpu = int(lim["cpu_seconds"])
+            spec["cpu"] = [cpu, cpu + 1]
+        if "memory_mb" in lim:
+            spec["as"] = int(lim["memory_mb"]) * 1024 * 1024
+            spec["as_best_effort"] = True
+        return spec
 
     async def invoke(self, operation: str, input: Any, ctx: InvocationContext) -> Any:
         ep = self.manifest.entrypoint or {}
@@ -76,12 +67,13 @@ class ProcessConnector(Connector):
         env.update(operator_pass_env(ep))
         payload = json.dumps({"operation": operation, "input": input}).encode()
         with tempfile.TemporaryDirectory(prefix="uao-proc-") as wd:
-            exec_cmd = _isolate(cmd, env)
+            spec = self._limit_spec()
+            wrapped = _wrap_limits(sys.executable, spec, cmd) if spec else cmd
+            exec_cmd = _isolate(wrapped, env, bind_cmd=[sys.executable, *cmd[:2]])
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE, cwd=wd, env=env,
-                    preexec_fn=self._preexec() if os.name == "posix" else None)
+                    stderr=asyncio.subprocess.PIPE, cwd=wd, env=env)
             except FileNotFoundError:
                 raise UAOError(ErrorCategory.PERMANENT_FAILURE, "executable not found", retryable=False)
             try:
@@ -163,7 +155,7 @@ def _bwrap_usable(bwrap: str) -> bool:
     return _BWRAP_USABLE
 
 
-def _isolate(cmd: list[str], env: dict[str, str]) -> list[str]:
+def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = None) -> list[str]:
     """Wrap in bwrap (no network, read-only /usr, private /tmp, cleared env).
 
     Without bwrap the process would run on the host with full filesystem
@@ -188,10 +180,10 @@ def _isolate(cmd: list[str], env: dict[str, str]) -> list[str]:
     for k, v in env.items():
         wrapped += ["--setenv", k, v]
     # ro-bind the interpreter/script/binary at their own paths if outside /usr
-    for i, path in enumerate(cmd[:2]):
+    for i, path in enumerate(bind_cmd if bind_cmd is not None else cmd[:2]):
         if os.path.isabs(path) and not path.startswith("/usr/") and os.path.exists(path):
             # interpreter: bind its prefix (stdlib/venv); script/binary: the file
-            target = os.path.dirname(os.path.dirname(path)) if i == 0 else path
+            target = os.path.dirname(os.path.dirname(path)) if i == 0 or path == sys.executable else path
             if target and target != "/" and os.path.isdir(target):
                 wrapped += ["--ro-bind", target, target]
             else:
