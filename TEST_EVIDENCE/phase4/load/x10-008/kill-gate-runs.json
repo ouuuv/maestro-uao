@@ -1,0 +1,243 @@
+{
+ "params": {
+  "rates": "10",
+  "duration_s": 8,
+  "work_s": 0.05,
+  "task_timeout_s": 5,
+  "kill_worker_step": 1,
+  "workers": 2,
+  "concurrency": 8
+ },
+ "runs": [
+  {
+   "backend": "sqlite",
+   "run": 1,
+   "exit": 0,
+   "wall_s": 13.6,
+   "waited_for_running": true,
+   "orphaned_tasks": 1,
+   "recovered_tasks": 1,
+   "recovery_s": 6.18,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 2,
+   "exit": 0,
+   "wall_s": 13.6,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.331,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 3,
+   "exit": 0,
+   "wall_s": 13.0,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.23,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 4,
+   "exit": 0,
+   "wall_s": 13.4,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.284,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 5,
+   "exit": 0,
+   "wall_s": 13.2,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.21,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 6,
+   "exit": 0,
+   "wall_s": 13.7,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.437,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 7,
+   "exit": 0,
+   "wall_s": 13.3,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.27,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 8,
+   "exit": 0,
+   "wall_s": 13.1,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.321,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 9,
+   "exit": 0,
+   "wall_s": 13.0,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.281,
+   "kill_error": null
+  },
+  {
+   "backend": "sqlite",
+   "run": 10,
+   "exit": 0,
+   "wall_s": 13.7,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.284,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 1,
+   "exit": 0,
+   "wall_s": 13.7,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.364,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 2,
+   "exit": 0,
+   "wall_s": 13.6,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.367,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 3,
+   "exit": 0,
+   "wall_s": 13.6,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.205,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 4,
+   "exit": 0,
+   "wall_s": 13.5,
+   "waited_for_running": true,
+   "orphaned_tasks": 1,
+   "recovered_tasks": 1,
+   "recovery_s": 6.324,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 5,
+   "exit": 0,
+   "wall_s": 14.4,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.264,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 6,
+   "exit": 0,
+   "wall_s": 14.0,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.39,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 7,
+   "exit": 0,
+   "wall_s": 13.5,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.306,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 8,
+   "exit": 0,
+   "wall_s": 13.5,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.332,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 9,
+   "exit": 0,
+   "wall_s": 14.0,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.312,
+   "kill_error": null
+  },
+  {
+   "backend": "postgresql",
+   "run": 10,
+   "exit": 0,
+   "wall_s": 13.6,
+   "waited_for_running": true,
+   "orphaned_tasks": 2,
+   "recovered_tasks": 2,
+   "recovery_s": 6.292,
+   "kill_error": null
+  }
+ ],
+ "environment": {
+  "date": "2026-12-21",
+  "host": "single host, isolated venv, Python 3.12.3",
+  "postgresql": "16.2 local server (pgserver binaries) on 127.0.0.1:55432",
+  "success_criterion": "exit 0 AND waited_for_running true AND orphaned_tasks >= 1 AND no kill_error",
+  "result": {
+   "sqlite": "10/10",
+   "postgresql": "10/10"
+  }
+ }
+}
