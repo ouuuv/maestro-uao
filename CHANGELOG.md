@@ -46,8 +46,11 @@ than it is.
   is named in the identity and declared as a gap with zero proof in
   `docs/UNIVERSALITY_MATRIX.md`. Coordination grants no authority over any
   person, organization, device or state.
-- Complete RBAC / capability ownership (audit-238 C-002 remains open in the
-  RBAC plan), and exactly-once delivery in the distributed tier
+- Complete RBAC: capability ownership (audit-238 C-002) is closed in the
+  PR-A base of this stack — a tenant cannot change another tenant's
+  capability state, and any valid token may still register its own
+  capability — while role scopes (audit-238 C-003) remain open. Also
+  exactly-once delivery in the distributed tier
   (at-least-once with idempotency keys; exactly-once is not claimed).
 
 ## Blockers statement (BLK)
