@@ -512,6 +512,12 @@ class CapabilityRegistry:
         """Rank ACTIVE capabilities for a request. Explainable and bounded."""
         if q.capability_id:
             rec = self.resolve(q.capability_id)
+            # A238-C-011: the explicit path applies the same tenant
+            # restriction as search; a restricted capability is simply
+            # not a candidate for another tenant (no existence signal
+            # beyond the ordinary no-candidate outcome).
+            if q.tenant and rec.tenants is not None and q.tenant not in rec.tenants:
+                return []
             return [Candidate(rec, 1.0, ["explicit capability"])]
         sets: list[set[str]] = [self._active]
         if q.operation:

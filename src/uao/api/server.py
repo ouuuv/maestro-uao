@@ -310,7 +310,7 @@ class APIServer:
             return 404, {"error": "not found"}, "application/json"
         except UAOError as e:
             code = {"SECURITY_BLOCK": 403, "AUTHORIZATION": 403, "RATE_LIMITED": 429}.get(e.category.value, 400)
-            if e.code in ("capability_not_found",):
+            if e.code in ("capability_not_found", "workflow_not_found"):
                 code = 404
             return code, {"error": e.info().to_dict()}, "application/json"
         except PermissionError as e:
