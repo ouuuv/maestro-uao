@@ -47,25 +47,25 @@ async def _call(base, method, path, body=None, token=None):
 def test_p01_non_loopback_without_tokens_refuses_to_start(monkeypatch):
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
     with pytest.raises((ValueError, RuntimeError)):
-        APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens={})
+        APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=[])
 
 
 def test_p01_loopback_without_tokens_still_starts(monkeypatch):
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
-    APIServer(Orchestrator(), host="127.0.0.1", port=0, tokens={})  # no raise
+    APIServer(Orchestrator(), host="127.0.0.1", port=0, tokens=[])  # no raise
 
 
 def test_p01_non_loopback_with_tokens_or_explicit_anonymous(monkeypatch):
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
-    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens={"t": "alice"})
-    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens={}, allow_anonymous=True)
+    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=["t:alice:default"])
+    APIServer(Orchestrator(), host="0.0.0.0", port=0, tokens=[], allow_anonymous=True)
 
 
 # ---------------------------------------------------------------- P0-2 / C-002+C-003
 async def test_p02_auditor_sequence_ends_403_and_no_marker(tmp_path):
     marker = tmp_path / "pwned_marker"
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens={"tok-a": "alice", "tok-b": "bob"})
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default", "tok-b:bob:default"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:
@@ -125,7 +125,7 @@ def test_p03_approval_for_input_a_does_not_authorize_b():
 async def test_p03_empty_approval_body_is_400():
     orch = Orchestrator()
     orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
-    srv = APIServer(orch, port=0, tokens={"tok-a": "alice", "tok-b": "bob"})
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default", "tok-b:bob:default"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:
@@ -200,7 +200,7 @@ def test_p06_no_bwrap_refuses_even_if_unshare_exists(monkeypatch):
 async def test_post_approvals_without_id_is_405_not_a_list():
     """POST /approvals creates nothing: listing is GET, deciding is POST /approvals/{id}."""
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens={"tok-a": "alice"})
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:default"])
     await srv.start()
     base = f"http://127.0.0.1:{srv.port}"
     try:

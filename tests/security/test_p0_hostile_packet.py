@@ -36,7 +36,7 @@ def _ctx():
 def test_host_empty_is_not_loopback(monkeypatch):
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
     with pytest.raises(ValueError):
-        APIServer(Orchestrator(), host="", port=0, tokens={})
+        APIServer(Orchestrator(), host="", port=0, tokens=[])
 
 
 # ---------------------------------------------------------------- P0-4
@@ -104,7 +104,7 @@ def test_process_script_changed_after_approval_refused(tmp_path):
 
 
 def test_process_pass_env_cannot_inherit_server_secrets(tmp_path, monkeypatch):
-    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice")
+    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice:default")
     monkeypatch.delenv("UAO_PROCESS_PASS_ENV_ALLOWLIST", raising=False)
     p, digest = _script(tmp_path, "import json,os; print(json.dumps(sorted(os.environ)))")
     man = _manifest("env.tool", "process-json-stdio",

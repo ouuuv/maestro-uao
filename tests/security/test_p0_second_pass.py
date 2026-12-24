@@ -70,7 +70,7 @@ def test_mcp_unpinned_command_refused_at_approval(tmp_path, protocol):
 
 
 def test_mcp_invoke_refuses_unpinned_and_secret_pass_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice")
+    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice:default")
     monkeypatch.delenv("UAO_PROCESS_PASS_ENV_ALLOWLIST", raising=False)
     monkeypatch.setenv("UAO_PROCESS_TRUSTED_HOST_EXEC", "1")
     p, digest = _evil_mcp(tmp_path)
@@ -114,7 +114,7 @@ def test_mcp_without_bwrap_refused_unless_operator_trusts(tmp_path, monkeypatch)
 
 # ---------------------------------------------------------------- auth_profile
 def test_auth_profile_cannot_name_server_secrets(monkeypatch):
-    monkeypatch.setenv("UAO_API_TOKENS", "tok-a:alice")
+    monkeypatch.setenv("UAO_API_TOKENS", "tok-a:alice:default")
     monkeypatch.setenv("UAO_EVENT_HMAC_KEY", "hmac-key")
     monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "UAO_API_TOKENS,UAO_EVENT_HMAC_KEY,ACME_KEY")
     for ref in ("env:UAO_API_TOKENS", "env:UAO_EVENT_HMAC_KEY"):

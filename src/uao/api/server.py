@@ -19,22 +19,29 @@ GET  /approvals                   pending approvals
 POST /approvals/{id}              {"grant": true}
 GET  /events?n=100&type=&workflow=
 
-Authentication: if ``UAO_API_TOKENS`` is set (``token:actor,token2:actor2``)
-every request must carry ``Authorization: Bearer <token>``; the actor identity
-is derived from the token, never from the request body. Binding a
-non-loopback host without tokens refuses to start (fail closed, C-001)
-unless ``allow_anonymous=True`` is passed explicitly; loopback without
-tokens starts with a warning and actor ``"local"``.
+Authentication: if ``UAO_API_TOKENS`` is set
+(``token:actor:tenant,token2:actor2:tenant2``) every request must carry
+``Authorization: Bearer <token>``; the actor and tenant identities are
+derived from the token, never from the request body. A body ``tenant``
+naming a different tenant than the token's is refused 403 on /invoke and
+/workflows; omitting it acts on the token's tenant. Every token entry must
+be exactly three non-empty parts -- a malformed entry refuses startup
+instead of being silently dropped, and there is no wildcard/cross-tenant
+token. Binding a non-loopback host without tokens refuses to start (fail
+closed, C-001) unless ``allow_anonymous=True`` is passed explicitly;
+loopback without tokens starts with a warning, actor ``"local"`` and the
+single tenant ``"default"``.
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import json
 import logging
 import os
 import urllib.parse
-from typing import Any
+from typing import Any, Iterable
 
 from ..core.orchestrator import Orchestrator
 from ..core.registry import Query
@@ -56,12 +63,28 @@ def _is_loopback(host: str) -> bool:
 
 class APIServer:
     def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
-                 tokens: dict[str, str] | None = None, allow_anonymous: bool = False):
+                 tokens: Iterable[str] | None = None, allow_anonymous: bool = False):
         self.orch = orch
         self.host, self.port = host, port
-        env = os.environ.get("UAO_API_TOKENS", "")
-        self.tokens = {t: a for t, a in (tokens if tokens is not None else dict(
-            p.split(":", 1) for p in env.split(",") if ":" in p)).items() if t and a}
+        if tokens is None:
+            env = os.environ.get("UAO_API_TOKENS", "")
+            entries = env.split(",") if env else []
+        else:
+            entries = list(tokens)
+        self.tokens: dict[str, tuple[str, str]] = {}
+        for entry in entries:
+            parts = entry.split(":") if isinstance(entry, str) else []
+            if len(parts) != 3 or not all(parts) or parts[2] == "*":
+                raise ValueError(
+                    "invalid API token entry: expected exactly "
+                    "'token:actor:tenant' with three non-empty parts and no "
+                    "wildcard tenant (UAO_API_TOKENS / tokens=...)")
+            token, actor, tenant = parts
+            if token in self.tokens:
+                raise ValueError(
+                    "duplicate API token entry: expected one "
+                    "'token:actor:tenant' entry per token")
+            self.tokens[token] = (actor, tenant)
         if allow_anonymous and not self.tokens:
             logging.getLogger("uao.api").warning(
                 "allow_anonymous=True: unauthenticated access to every endpoint as actor 'local'")
@@ -127,13 +150,20 @@ class APIServer:
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
         await w.drain()
 
-    def _actor(self, headers: dict[str, str]) -> str | None:
+    def _principal(self, headers: dict[str, str]) -> tuple[str, str] | None:
+        """(actor, tenant) bound to the bearer token; loopback without
+        tokens is the single local principal on tenant "default"."""
         if not self.tokens:
-            return "local"
+            return "local", "default"
         auth = headers.get("authorization", "")
-        if auth.startswith("Bearer "):
-            return self.tokens.get(auth[7:])
-        return None
+        if not auth.startswith("Bearer "):
+            return None
+        presented = auth[7:].encode()
+        matched: tuple[str, str] | None = None
+        for token, principal in self.tokens.items():
+            if hmac.compare_digest(presented, token.encode()):
+                matched = principal
+        return matched
 
     async def _route(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, Any, str]:
         url = urllib.parse.urlsplit(target)
@@ -141,9 +171,10 @@ class APIServer:
         qs = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         if parts == ["health"]:
             return 200, {"status": "ok"}, "application/json"
-        actor = self._actor(headers)
-        if actor is None:
+        principal = self._principal(headers)
+        if principal is None:
             return 401, {"error": "unauthorized"}, "application/json"
+        actor, tenant = principal
         try:
             data = json.loads(body) if body else {}
         except json.JSONDecodeError:
@@ -176,15 +207,21 @@ class APIServer:
                         await o.pool.evict(rec.key)
                     return 200, rec.to_dict(), "application/json"
             if parts == ["invoke"] and method == "POST":
+                if data.get("tenant", tenant) != tenant:
+                    return 403, {"error": "tenant is bound to the API token; "
+                                          "cross-tenant access denied"}, "application/json"
                 q = Query(**data["query"]) if data.get("query") else None
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
-                                     query=q, tenant=data.get("tenant", "default"), actor=actor,
+                                     query=q, tenant=tenant, actor=actor,
                                      idempotency_key=data.get("idempotency_key") or headers.get("idempotency-key"),
                                      timeout=data.get("timeout"), actor_id=actor)
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
-                    run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=data.get("tenant", "default"),
+                    if data.get("tenant", tenant) != tenant:
+                        return 403, {"error": "tenant is bound to the API token; "
+                                              "cross-tenant access denied"}, "application/json"
+                    run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=tenant,
                                          actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"))
                     if data.get("wait"):
                         await run.done.wait()

@@ -81,7 +81,8 @@ asyncio.run(main())
 ```bash
 uao validate docs/architecture-package/templates/capability-manifest.example.yaml
 PYTHONPATH=examples uao run examples/plan.json --fleet examples/fleet.json --inputs '{"text":"hello maestro"}'
-UAO_API_TOKENS="admin:change-me" uao serve --fleet examples/fleet.json --db uao.db --port 8700
+# token:actor:tenant -- the token binds actor AND tenant; a body tenant naming another tenant is 403
+UAO_API_TOKENS="change-me:admin:default" uao serve --fleet examples/fleet.json --db uao.db --port 8700
 uao import ./some-tool --actor alice          # quarantine + scan, never auto-activates
 uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 ```
