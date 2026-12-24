@@ -68,7 +68,7 @@ def load_fleet(orch: Orchestrator, path: str) -> int:
         raw = item.get("manifest") or _read(str(base / item["manifest_file"]))
         factory = _load_obj(item["factory"]) if item.get("factory") else None
         orch.registry.register(parse_manifest(raw), factory=factory, activate=item.get("activate", True),
-                               actor="fleet-loader")
+                               actor="fleet-loader", owner_tenant="default")
         n += 1
     return n
 

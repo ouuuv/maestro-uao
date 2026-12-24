@@ -219,7 +219,11 @@ class Importer:
         except UAOError as e:
             rep.findings.append({"severity": "high", "rule": "manifest-invalid", "detail": e.safe_message[:300]})
             return
-        rec = self.registry.register(m, actor=rep.actor)
+        # Operator/host path (not HTTP-exposed): imported capabilities are
+        # owned by tenant "default"; the gate transitions below are the
+        # documented trusted-host exception (tenant=None), with the
+        # lifecycle triple still separating registrar from approver.
+        rec = self.registry.register(m, actor=rep.actor, owner_tenant="default")
         self.registry.transition(rec.key, L.QUARANTINED, actor=rep.actor, reason=rep.import_id)
         rep.manifest_key = rec.key
         if rep.blocking:

@@ -43,10 +43,68 @@ approvals, visible capabilities) are tenant-scoped, while pool/inflight/
 event-sequence figures and ``/metrics`` remain global operational
 aggregates with no tenant labels -- that is a deliberate decision, not an
 oversight; per-tenant metrics would need tenant labels, a separate change.
-Registering a capability or changing its lifecycle state still acts on the
-shared catalog for any authenticated tenant: there are no API roles yet
-(RBAC is a separate, later branch), so that residual is documented, not
-closed here.
+Capability lifecycle writes are owner-gated (A238-C-002, minimal RBAC):
+registering binds ``owner_tenant`` from the token's tenant (never the
+manifest's caller-declared ``owner`` label; built-in/local capabilities
+registered by host code belong to tenant ``"default"``), and a state
+change by a non-owner tenant -- or re-registering a key / new version of
+a ``capability_id`` owned by another tenant -- is refused 403 with a
+``*_denied`` audit event attributed to the owner tenant (visible in the
+victim's ``/events``) and one to the attempting tenant; a capability
+hidden from the attempting tenant by ``permissions.tenants`` answers a
+state change 404 exactly as a missing key (audit event to the owner
+only), matching the single-GET hiding. Execution stays
+a shared catalog. There are still no API roles beyond this ownership:
+any valid token can call every endpoint, subject to the tenant and
+ownership checks above.
+
+HTTP hardening (all limits are constructor parameters, each also settable
+via the ``UAO_API_*`` environment variable of the same name in capitals;
+invalid values refuse startup):
+
+* Framing is strict and checked *before* authentication: any
+  ``Transfer-Encoding`` header, with any value, is refused 400 (C-005 --
+  chunked request bodies are not supported, so there is no second framing
+  for a smuggled request to hide in); duplicate singleton headers
+  (Content-Length, Authorization, Host, Origin, ...), a non-digit or
+  negative Content-Length, obs-fold and other malformed header lines are
+  refused 400. The connection is closed after such a refusal.
+* Pre-auth size caps (C-009): request line 8 KiB (414), at most 100
+  headers, each header line 8 KiB, header block 32 KiB total (431), body
+  8 MiB (413). The stream reader limit is the line cap, not the body cap,
+  so a header line is never buffered unboundedly.
+* Read deadlines (A51-H02): request line 10 s, header block 10 s, body
+  30 s -- each an overall deadline for the phase, so dribbling bytes does
+  not extend it (slowloris is cut with 408). At most 256 concurrent
+  connections; excess connections get 503 immediately.
+* JSON is strict (C-008): ``NaN``/``Infinity``/``-Infinity`` literals and
+  overflowing exponents (``1e999``) are refused 400, and the numeric
+  fields ``timeout``/``deadline``/``ttl`` must be positive and finite.
+* CSRF (A51-H03): only the anonymous mode needs it -- bearer tokens are
+  not ambient credentials, so a cross-site page cannot attach one and
+  token-mode requests are not Origin-gated. In anonymous mode a mutating
+  request (anything but GET/HEAD/OPTIONS) is refused 403 when
+  ``Sec-Fetch-Site`` is ``cross-site`` (or ``same-site`` without a valid
+  Origin), or when ``Origin`` is present and is not this server's own
+  loopback origin (``http://127.0.0.1:<port>`` / ``http://localhost:<port>``
+  / ``http://[::1]:<port>``) or an operator-allowlisted origin
+  (``allowed_origins`` / ``UAO_API_ALLOWED_ORIGINS``). A request with no
+  Origin and no Sec-Fetch-Site is a non-browser client and is allowed:
+  browsers always send Origin on mutating fetches and form posts, while
+  curl/SDK clients send neither -- refusing them would break the local
+  API for no browser-attack gain. As DNS-rebinding defence, every
+  anonymous mode (loopback-bound, or ``allow_anonymous`` on a non-loopback
+  bind, where an attacker Host matching an attacker Origin proves nothing)
+  also requires the ``Host`` header to name a loopback host (or
+  ``allowed_hosts`` / ``UAO_API_ALLOWED_HOSTS``) on this port, for every
+  method, and an ``Origin`` host must likewise be loopback or allowlisted.
+* Every security rejection above (and 401s, tenant mismatches and
+  idempotency conflicts) emits a ``security.http_rejected`` /
+  ``security.idempotency_conflict`` audit event carrying only the reason
+  code, status, method, path (no query) and peer address -- never header
+  values or body content. Pre-auth rejections are attributed to tenant
+  ``default`` (the tenant is not yet known). Error bodies are fixed safe
+  strings with no internal detail.
 """
 from __future__ import annotations
 
@@ -55,7 +113,10 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
+import re
+import sys
 import urllib.parse
 from typing import Any, Iterable
 
@@ -65,9 +126,18 @@ from ..core.types import LifecycleState, UAOError
 
 MAX_BODY = 8 * 1024 * 1024
 
+_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# Headers that must appear at most once: duplicates are framing/identity
+# ambiguity (request smuggling, split credentials), never legitimate here.
+_SINGLETON_HEADERS = frozenset({
+    "content-length", "transfer-encoding", "authorization", "host",
+    "origin", "sec-fetch-site", "idempotency-key", "content-type", "expect",
+})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
 
 def _is_loopback(host: str) -> bool:
-    if host == "localhost":
+    if host == "localhost" or host.endswith(".localhost"):
         return True
     if not host:
         return False  # "" binds all interfaces, it is not loopback
@@ -77,11 +147,92 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+class _Reject(Exception):
+    """A security/framing rejection: fixed status, safe body, audit reason."""
+
+    def __init__(self, status: int, reason: str, message: str):
+        super().__init__(message)
+        self.status, self.reason, self.message = status, reason, message
+
+
+def _env_number(name: str, default: float, cast: type) -> Any:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return cast(default)
+    try:
+        return cast(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+
+
+def _check_limit(name: str, value: Any, lo: float, hi: float) -> Any:
+    # Range comparison alone rejects NaN/Infinity/huge ints; math.isfinite
+    # would raise OverflowError on a huge int instead of refusing startup.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not lo <= value <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}, got {value!r}")
+    return value
+
+
 class APIServer:
     def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
-                 tokens: Iterable[str] | None = None, allow_anonymous: bool = False):
+                 tokens: Iterable[str] | None = None, allow_anonymous: bool = False,
+                 *, max_body: int | None = None, max_headers: int | None = None,
+                 max_request_line: int | None = None, max_header_line: int | None = None,
+                 max_headers_total: int | None = None,
+                 request_line_timeout: float | None = None,
+                 header_timeout: float | None = None, body_timeout: float | None = None,
+                 max_connections: int | None = None,
+                 allowed_origins: Iterable[str] | None = None,
+                 allowed_hosts: Iterable[str] | None = None,
+                 read_timeout: float | None = None,
+                 write_timeout: float | None = None):
         self.orch = orch
         self.host, self.port = host, port
+        # Hardening limits: explicit argument > UAO_API_* env > default.
+        self.max_body = _check_limit("max_body", max_body if max_body is not None
+                                     else _env_number("UAO_API_MAX_BODY", MAX_BODY, int),
+                                     1024, 1 << 31)
+        self.max_headers = _check_limit("max_headers", max_headers if max_headers is not None
+                                        else _env_number("UAO_API_MAX_HEADERS", 100, int),
+                                        1, 10_000)
+        self.max_request_line = _check_limit(
+            "max_request_line", max_request_line if max_request_line is not None
+            else _env_number("UAO_API_MAX_REQUEST_LINE", 8192, int), 256, 1 << 20)
+        self.max_header_line = _check_limit(
+            "max_header_line", max_header_line if max_header_line is not None
+            else _env_number("UAO_API_MAX_HEADER_LINE", 8192, int), 256, 1 << 20)
+        self.max_headers_total = _check_limit(
+            "max_headers_total", max_headers_total if max_headers_total is not None
+            else _env_number("UAO_API_MAX_HEADERS_TOTAL", 32768, int), 1024, 1 << 22)
+        self.request_line_timeout = _check_limit(
+            "request_line_timeout", request_line_timeout if request_line_timeout is not None
+            else _env_number("UAO_API_REQUEST_LINE_TIMEOUT", 10.0, float), 0.01, 3600)
+        self.header_timeout = _check_limit(
+            "header_timeout", header_timeout if header_timeout is not None
+            else _env_number("UAO_API_HEADER_TIMEOUT", 10.0, float), 0.01, 3600)
+        self.body_timeout = _check_limit(
+            "body_timeout", body_timeout if body_timeout is not None
+            else _env_number("UAO_API_BODY_TIMEOUT", 30.0, float), 0.01, 3600)
+        self.max_connections = _check_limit(
+            "max_connections", max_connections if max_connections is not None
+            else _env_number("UAO_API_MAX_CONNECTIONS", 256, int), 1, 100_000)
+        if allowed_origins is None:
+            allowed_origins = [o for o in os.environ.get(
+                "UAO_API_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+        self.allowed_origins = frozenset(self._normalise_origin(o) for o in allowed_origins)
+        if allowed_hosts is None:
+            allowed_hosts = [h for h in os.environ.get(
+                "UAO_API_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        self.allowed_hosts = frozenset(h.strip().lower().rstrip(".") for h in allowed_hosts)
+        self._connections = 0
+        # read_timeout/write_timeout: coarse aliases (audit-238 C-004);
+        # read_timeout bounds every read phase when given.
+        if read_timeout is not None:
+            _check_limit("read_timeout", read_timeout, 0.01, 3600)
+            self.request_line_timeout = self.header_timeout = self.body_timeout = float(read_timeout)
+        self.write_timeout = float(_check_limit(
+            "write_timeout", write_timeout if write_timeout is not None else 30.0, 0.01, 3600))
         if tokens is None:
             env = os.environ.get("UAO_API_TOKENS", "")
             entries = env.split(",") if env else []
@@ -113,8 +264,22 @@ class APIServer:
                 "no UAO_API_TOKENS set: loopback-only anonymous access as actor 'local'")
         self._server: asyncio.base_events.Server | None = None
 
+    @staticmethod
+    def _normalise_origin(origin: str) -> str:
+        origin = origin.strip().rstrip("/")
+        url = urllib.parse.urlsplit(origin)
+        if url.scheme not in ("http", "https") or not url.hostname \
+                or url.username or url.password or url.path not in ("", "/") \
+                or url.query or url.fragment:
+            raise ValueError(f"invalid allowed origin {origin!r}: expected "
+                             "'scheme://host[:port]' with no path or credentials")
+        return origin.lower()
+
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=MAX_BODY)
+        # The reader limit bounds readline() buffering (request/header
+        # lines); bodies are read with readexactly() and are not affected.
+        limit = max(self.max_request_line, self.max_header_line) + 2
+        self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=limit)
         sock = self._server.sockets[0].getsockname()
         self.port = sock[1]
 
@@ -129,42 +294,205 @@ class APIServer:
             self._server.close()
             await self._server.wait_closed()
 
+    # ------------------------------------------------------------------ audit
+    def _audit(self, reason: str, status: int, method: str | None = None,
+               target: str | None = None, tenant: str = "default",
+               actor: str = "anonymous", peer: str | None = None) -> None:
+        path = None
+        if target:
+            path = urllib.parse.urlsplit(target).path[:200]
+            path = "".join(c if 0x20 <= ord(c) < 0x7F else "?" for c in path)
+        try:
+            self.orch.events.emit(
+                "security.http_rejected", "uao.api", path or "-",
+                tenant=tenant, actor=actor,
+                data={"reason": reason, "status": status, "method": method, "peer": peer})
+        except Exception:  # auditing must never mask the rejection response
+            logging.getLogger("uao.api").exception("audit emit failed for %s", reason)
+
+    # ------------------------------------------------------------- connection
+    async def _readline(self, reader: asyncio.StreamReader, deadline: float,
+                        max_bytes: int, *, too_long: _Reject, timeout_reason: str) -> bytes:
+        loop = asyncio.get_running_loop()
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise _Reject(408, timeout_reason, "request timeout")
+        try:
+            line = await asyncio.wait_for(reader.readline(), remaining)
+        except asyncio.TimeoutError:
+            raise _Reject(408, timeout_reason, "request timeout") from None
+        except (ValueError, asyncio.LimitOverrunError):
+            # readline() over the stream limit: the line is longer than any
+            # configured cap, so it is rejected without buffering it whole.
+            raise too_long from None
+        if len(line) > max_bytes:
+            raise too_long
+        return line
+
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        peer_host = str(peer[0]) if peer else None
+        if self._connections >= self.max_connections:
+            self._audit("connection_limit", 503, peer=peer_host)
+            try:
+                await self._send(writer, 503, {"error": "service unavailable"}, close=True)
+            except ConnectionError:
+                pass
+            finally:
+                writer.close()
+            return
+        self._connections += 1
+        loop = asyncio.get_running_loop()
+        first = True
         try:
             while True:
-                line = await reader.readline()
-                if not line:
+                method = target = None
+                try:
+                    line = await self._readline(
+                        reader, loop.time() + self.request_line_timeout,
+                        self.max_request_line,
+                        too_long=_Reject(414, "request_line_too_long", "request line too long"),
+                        timeout_reason="request_line_timeout")
+                    if not line:
+                        break  # client went away / idle keep-alive closed
+                    method, target, version = self._parse_request_line(line)
+                    headers = await self._read_headers(reader, loop.time() + self.header_timeout)
+                    n = self._content_length(headers)
+                    if n > self.max_body:
+                        raise _Reject(413, "body_too_large", "body too large")
+                    if headers.get("expect", "").lower() == "100-continue":
+                        writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                        await writer.drain()
+                    body = await self._read_body(reader, n, loop.time() + self.body_timeout)
+                except _Reject as r:
+                    if r.reason == "request_line_timeout" and not first \
+                            and not getattr(reader, "_buffer", b""):
+                        break  # idle keep-alive expiry: close silently
+                    self._audit(r.reason, r.status, method, target, peer=peer_host)
+                    await self._send(writer, r.status, {"error": r.message}, close=True)
                     break
-                method, target, _ = line.decode("latin-1").split(" ", 2)
-                headers: dict[str, str] = {}
-                while True:
-                    h = await reader.readline()
-                    if h in (b"\r\n", b"\n", b""):
-                        break
-                    k, _, v = h.decode("latin-1").partition(":")
-                    headers[k.strip().lower()] = v.strip()
-                n = int(headers.get("content-length", "0") or 0)
-                if n > MAX_BODY:
-                    await self._send(writer, 413, {"error": "body too large"})
+                except (asyncio.IncompleteReadError, ConnectionError):
                     break
-                body = await reader.readexactly(n) if n else b""
-                status, payload, ctype = await self._route(method, target, headers, body)
-                await self._send(writer, status, payload, ctype)
-                if headers.get("connection", "").lower() == "close":
+                first = False
+                status, payload, ctype = await self._route(
+                    method, target, headers, body, version=version, peer=peer_host)
+                close = self._wants_close(version, headers)
+                await self._send(writer, status, payload, ctype, close=close)
+                if close:
                     break
+        except TimeoutError:
+            # Write drain deadline (C-004): close, audited as a rejection.
+            self._audit("write_timeout", 408, peer=peer_host)
         except (asyncio.IncompleteReadError, ConnectionError, ValueError):
             pass
+        except Exception:
+            logging.getLogger("uao.api").exception("unhandled API handler error")
+            try:
+                await self._send(writer, 500, {"error": "internal error"}, close=True)
+            except ConnectionError:
+                pass
         finally:
+            self._connections -= 1
             writer.close()
 
-    async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any, ctype: str = "application/json") -> None:
-        data = payload.encode() if isinstance(payload, str) else json.dumps(payload, default=str).encode()
-        reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized",
-                  403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large",
-                  429: "Too Many Requests", 500: "Internal Server Error"}.get(status, "OK")
-        w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
+    @staticmethod
+    def _wants_close(version: str, headers: dict[str, str]) -> bool:
+        tokens = {t.strip().lower() for t in headers.get("connection", "").split(",")}
+        if "close" in tokens:
+            return True
+        return version == "HTTP/1.0" and "keep-alive" not in tokens
+
+    @staticmethod
+    def _parse_request_line(line: bytes) -> tuple[str, str, str]:
+        if not line.endswith(b"\n"):
+            raise _Reject(400, "malformed_request_line", "bad request")
+        text = line.rstrip(b"\r\n").decode("latin-1")
+        parts = text.split(" ")
+        if len(parts) != 3 or not all(parts):
+            raise _Reject(400, "malformed_request_line", "bad request")
+        method, target, version = parts
+        if not _TOKEN_RE.match(method) or version not in ("HTTP/1.0", "HTTP/1.1") \
+                or any(ord(c) < 0x21 or ord(c) == 0x7F for c in target):
+            raise _Reject(400, "malformed_request_line", "bad request")
+        return method, target, version
+
+    async def _read_headers(self, reader: asyncio.StreamReader,
+                            deadline: float) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        total = count = 0
+        while True:
+            h = await self._readline(
+                reader, deadline, self.max_header_line,
+                too_long=_Reject(431, "header_line_too_long", "headers too large"),
+                timeout_reason="header_timeout")
+            if h in (b"\r\n", b"\n"):
+                return headers
+            if not h or not h.endswith(b"\n"):
+                raise _Reject(400, "malformed_header", "bad request")
+            total += len(h)
+            count += 1
+            if total > self.max_headers_total:
+                raise _Reject(431, "headers_total_too_large", "headers too large")
+            if count > self.max_headers:
+                raise _Reject(431, "too_many_headers", "headers too large")
+            text = h.rstrip(b"\r\n").decode("latin-1")
+            if text[:1] in (" ", "\t"):  # obs-fold: a second framing, refused
+                raise _Reject(400, "malformed_header", "bad request")
+            name, sep, value = text.partition(":")
+            if not sep or not _TOKEN_RE.match(name):
+                raise _Reject(400, "malformed_header", "bad request")
+            value = value.strip(" \t")
+            if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in value):
+                raise _Reject(400, "malformed_header", "bad request")
+            key = name.lower()
+            if key in ("transfer-encoding", "transfer_encoding"):
+                # Any value, before auth and before the body is read: this
+                # server speaks Content-Length framing only (C-005).
+                raise _Reject(400, "transfer_encoding", "bad request")
+            if key == "content_length":  # underscore form some intermediaries rewrite
+                raise _Reject(400, "malformed_header", "bad request")
+            if key in _SINGLETON_HEADERS and key in headers:
+                raise _Reject(400, "duplicate_header", "bad request")
+            headers[key] = value
+
+    @staticmethod
+    def _content_length(headers: dict[str, str]) -> int:
+        raw = headers.get("content-length")
+        if raw is None:
+            return 0
+        if not raw.isdigit() or not raw.isascii():
+            raise _Reject(400, "malformed_content_length", "bad request")
+        if len(raw) > 18:  # far beyond max_body; avoid giant-int parsing
+            raise _Reject(413, "body_too_large", "body too large")
+        return int(raw)
+
+    async def _read_body(self, reader: asyncio.StreamReader, n: int,
+                         deadline: float) -> bytes:
+        if not n:
+            return b""
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise _Reject(408, "body_timeout", "request timeout")
+        try:
+            return await asyncio.wait_for(reader.readexactly(n), remaining)
+        except asyncio.TimeoutError:
+            raise _Reject(408, "body_timeout", "request timeout") from None
+
+    async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any,
+                    ctype: str = "application/json", close: bool = False) -> None:
+        data = payload.encode() if isinstance(payload, str) else json.dumps(
+            payload, default=str, allow_nan=False).encode()
+        reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request",
+                  401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+                  405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict",
+                  413: "Payload Too Large", 414: "URI Too Long",
+                  429: "Too Many Requests", 431: "Request Header Fields Too Large",
+                  500: "Internal Server Error", 503: "Service Unavailable"}.get(status, "OK")
+        conn = "Connection: close\r\n" if close else ""
+        w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
+                f"Content-Length: {len(data)}\r\n{conn}"
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
-        await w.drain()
+        await asyncio.wait_for(w.drain(), self.write_timeout)
 
     def _principal(self, headers: dict[str, str]) -> tuple[str, str] | None:
         """(actor, tenant) bound to the bearer token; loopback without
@@ -181,20 +509,141 @@ class APIServer:
                 matched = principal
         return matched
 
-    async def _route(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, Any, str]:
+    # ------------------------------------------------------------------- CSRF
+    @staticmethod
+    def _split_host(host_header: str) -> tuple[str, int | None] | None:
+        host = host_header.strip()
+        if not host or any(c in host for c in " \t/@"):
+            return None
+        port: int | None = None
+        if host.startswith("["):
+            end = host.find("]")
+            if end < 0:
+                return None
+            name, rest = host[1:end], host[end + 1:]
+            if rest:
+                if not rest.startswith(":") or not rest[1:].isdigit():
+                    return None
+                port = int(rest[1:])
+        elif host.count(":") == 1:
+            name, _, raw_port = host.partition(":")
+            if not raw_port.isdigit():
+                return None
+            port = int(raw_port)
+        elif ":" in host:  # bare IPv6 without brackets is not a Host header
+            return None
+        else:
+            name = host
+        name = name.lower().rstrip(".")
+        return (name, port) if name else None
+
+    def _host_allowed(self, hostname: str) -> bool:
+        return _is_loopback(hostname) or hostname in self.allowed_hosts
+
+    def _csrf_rejection(self, method: str, headers: dict[str, str],
+                        version: str) -> str | None:
+        """Reason code if this anonymous-mode request is refused, else None.
+        See the module docstring for the design and its residual."""
+        if self.tokens:
+            return None  # bearer tokens are not ambient; nothing to forge
+        # Every anonymous mode, loopback-bound or allow_anonymous on a
+        # non-loopback bind: Host must name a loopback or allowlisted host
+        # on this port. Matching an attacker Origin proves nothing under
+        # DNS rebinding, where both headers carry the attacker's name.
+        host_header = headers.get("host")
+        if host_header is None:
+            if version == "HTTP/1.1":
+                return "host_not_allowed"
+        else:
+            split = self._split_host(host_header)
+            if split is None or not self._host_allowed(split[0]) \
+                    or (split[1] is not None and split[1] != self.port):
+                return "host_not_allowed"
+        if method in _SAFE_METHODS:
+            return None
+        origin = headers.get("origin")
+        if origin is not None and origin.strip().rstrip("/").lower() in self.allowed_origins:
+            return None  # operator-allowlisted console origin
+        fetch_site = headers.get("sec-fetch-site")
+        if fetch_site is not None:
+            fetch_site = fetch_site.strip().lower()
+            if fetch_site == "cross-site":
+                return "csrf_fetch_site"
+            if fetch_site not in ("same-origin", "same-site", "none"):
+                return "csrf_fetch_site"
+            if fetch_site == "same-site" and origin is None:
+                return "csrf_fetch_site"
+        if origin is None:
+            return None  # non-browser client; browsers always send Origin here
+        url = urllib.parse.urlsplit(origin.strip())
+        if url.scheme not in ("http", "https") or not url.hostname \
+                or url.username or url.password or url.path not in ("", "/") \
+                or url.query or url.fragment:
+            return "csrf_origin"
+        try:
+            origin_port = url.port or (443 if url.scheme == "https" else 80)
+        except ValueError:
+            return "csrf_origin"
+        hostname = url.hostname.lower().rstrip(".")
+        if not self._host_allowed(hostname) or origin_port != self.port:
+            return "csrf_origin"
+        return None
+
+    async def _route(self, method: str, target: str, headers: dict[str, str], body: bytes,
+                     version: str = "HTTP/1.1", peer: str | None = None) -> tuple[int, Any, str]:
         url = urllib.parse.urlsplit(target)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
         qs = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        csrf = self._csrf_rejection(method, headers, version)
+        if csrf is not None:
+            self._audit(csrf, 403, method, target, peer=peer)
+            return 403, {"error": "forbidden"}, "application/json"
         if parts == ["health"]:
             return 200, {"status": "ok"}, "application/json"
         principal = self._principal(headers)
         if principal is None:
+            self._audit("unauthorized", 401, method, target, peer=peer)
             return 401, {"error": "unauthorized"}, "application/json"
         actor, tenant = principal
+
+        def _reject_constant(_name: str) -> Any:
+            raise ValueError("non-finite JSON constant")
+
+        def _reject_overflow(text: str) -> float:
+            value = float(text)
+            if not math.isfinite(value):  # e.g. 1e999
+                raise ValueError("non-finite JSON number")
+            return value
+
+        def _no_duplicate_keys(pairs: list) -> dict:
+            obj: dict[str, Any] = {}
+            for k, v in pairs:
+                if k in obj:  # first-vs-last ambiguity between parsers
+                    raise ValueError("duplicate JSON key")
+                obj[k] = v
+            return obj
+
         try:
-            data = json.loads(body) if body else {}
-        except json.JSONDecodeError:
+            data = json.loads(body, parse_constant=_reject_constant,
+                              parse_float=_reject_overflow,
+                              object_pairs_hook=_no_duplicate_keys) if body else {}
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            self._audit("invalid_json", 400, method, target, tenant=tenant,
+                        actor=actor, peer=peer)
             return 400, {"error": "invalid JSON"}, "application/json"
+        if not isinstance(data, dict):
+            self._audit("invalid_json", 400, method, target, tenant=tenant,
+                        actor=actor, peer=peer)
+            return 400, {"error": "invalid JSON"}, "application/json"
+        for field in ("timeout", "deadline", "ttl"):
+            value = data.get(field)
+            if value is not None and (isinstance(value, bool)
+                                      or not isinstance(value, (int, float))
+                                      or not 0 < value <= sys.float_info.max):
+                self._audit("invalid_numeric_field", 400, method, target,
+                            tenant=tenant, actor=actor, peer=peer)
+                return 400, {"error": f"{field} must be a positive finite number"}, \
+                    "application/json"
         o = self.orch
         try:
             if parts == ["metrics"]:
@@ -219,7 +668,10 @@ class APIServer:
                     return 200, {"items": [r.to_dict() for r in visible[offset:offset + limit]],
                                  "total": len(visible)}, "application/json"
                 if len(parts) == 1 and method == "POST":
-                    rec = o.registry.register(data["manifest"], actor=actor)
+                    # Lifecycle owner is the token's tenant, never a
+                    # manifest/body-declared owner (A238-C-002).
+                    rec = o.registry.register(data["manifest"], actor=actor,
+                                              owner_tenant=tenant)
                     return 201, rec.to_dict(), "application/json"
                 if len(parts) == 2 and method == "GET":
                     rec = o.registry.get(parts[1])
@@ -228,6 +680,7 @@ class APIServer:
                     return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json"
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
+                                                tenant=tenant,
                                                 reason=data.get("reason", ""),
                                                 expected_revision=data.get("expected_revision"),
                                                 evidence_ref=data.get("evidence_ref"),
@@ -237,17 +690,26 @@ class APIServer:
                     return 200, rec.to_dict(), "application/json"
             if parts == ["invoke"] and method == "POST":
                 if data.get("tenant", tenant) != tenant:
+                    self._audit("tenant_mismatch", 403, method, target, tenant=tenant,
+                                actor=actor, peer=peer)
                     return 403, {"error": "tenant is bound to the API token; "
                                           "cross-tenant access denied"}, "application/json"
+                body_key, header_key = data.get("idempotency_key"), headers.get("idempotency-key")
+                if body_key and header_key and body_key != header_key:
+                    self._audit("idempotency_key_mismatch", 400, method, target,
+                                tenant=tenant, actor=actor, peer=peer)
+                    return 400, {"error": "conflicting idempotency keys"}, "application/json"
                 q = Query(**data["query"]) if data.get("query") else None
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=tenant, actor=actor,
-                                     idempotency_key=data.get("idempotency_key") or headers.get("idempotency-key"),
+                                     idempotency_key=body_key or header_key,
                                      timeout=data.get("timeout"), actor_id=actor)
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
                     if data.get("tenant", tenant) != tenant:
+                        self._audit("tenant_mismatch", 403, method, target, tenant=tenant,
+                                    actor=actor, peer=peer)
                         return 403, {"error": "tenant is bound to the API token; "
                                               "cross-tenant access denied"}, "application/json"
                     run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=tenant,
@@ -312,8 +774,10 @@ class APIServer:
             code = {"SECURITY_BLOCK": 403, "AUTHORIZATION": 403, "RATE_LIMITED": 429}.get(e.category.value, 400)
             if e.code in ("capability_not_found", "workflow_not_found"):
                 code = 404
+            if e.code == "idempotency_conflict":
+                code = 409
             return code, {"error": e.info().to_dict()}, "application/json"
-        except PermissionError as e:
-            return 403, {"error": str(e)}, "application/json"
-        except (KeyError, ValueError, TypeError) as e:
-            return 400, {"error": f"bad request: {type(e).__name__}: {e}"}, "application/json"
+        except PermissionError:
+            return 403, {"error": "forbidden"}, "application/json"
+        except (KeyError, ValueError, TypeError):
+            return 400, {"error": "bad request"}, "application/json"

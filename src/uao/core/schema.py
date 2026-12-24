@@ -11,6 +11,7 @@ cheap even when the same schema is checked millions of times.
 from __future__ import annotations
 
 import functools
+import math
 import re
 from typing import Any
 
@@ -80,6 +81,11 @@ def _validate(v: Any, s: Any, path: str, errors: list[str], limit: int) -> None:
             errors.append(f"{path}: does not match {s['pattern']!r}")
 
     if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if isinstance(v, float) and not math.isfinite(v):
+            # JSON has no NaN/Infinity; a non-finite "number" (e.g. a plan
+            # task timeout of inf) must never validate (C-008).
+            errors.append(f"{path}: must be a finite number")
+            return
         if "minimum" in s and v < s["minimum"]:
             errors.append(f"{path}: below minimum {s['minimum']}")
         if "maximum" in s and v > s["maximum"]:
