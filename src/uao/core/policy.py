@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import enum
 import fnmatch
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -49,6 +50,7 @@ class PolicyRequest:
     permissions: dict[str, Any] = field(default_factory=dict)
     workspace: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
+    input_digest: str = ""
 
 
 @dataclass(slots=True)
@@ -85,6 +87,7 @@ class Approval:
     expires_at: float | None = None
     scope_task: str | None = None
     created_at: float = field(default_factory=time.time)
+    input_digest: str = ""
 
     def valid_for(self, req: PolicyRequest, task_id: str | None) -> bool:
         if self.status != "GRANTED":
@@ -94,8 +97,10 @@ class Approval:
             return False
         if self.scope_task and self.scope_task != task_id:
             return False
+        if not self.input_digest or self.input_digest != req.input_digest:
+            return False  # bound to the exact input; empty digest authorizes nothing (C-007)
         return (self.tenant == req.tenant and self.operation in (req.operation, "*")
-                and fnmatch.fnmatchcase(req.capability_key, self.capability_key))
+                and req.capability_key == self.capability_key)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__slots__}
@@ -173,8 +178,10 @@ class PolicyEngine:
                          for l in allow_layers if l > deny_layer]
             return Decision(Effect.DENY, reasons, self.version, conflicts)
         if need_approval:
-            if any(a.valid_for(req, task_id) for a in self._approvals.values()):
-                return Decision(Effect.ALLOW, reasons + ["approved"], self.version)
+            for a in self._approvals.values():
+                if a.valid_for(req, task_id):
+                    a.status = "USED"  # single-use: a grant is consumed, not replayed
+                    return Decision(Effect.ALLOW, reasons + ["approved"], self.version)
             return Decision(Effect.REQUIRE_APPROVAL, reasons, self.version)
         return Decision(Effect.ALLOW, reasons or ["default allow"], self.version)
 
@@ -182,10 +189,11 @@ class PolicyEngine:
     def request_approval(self, req: PolicyRequest, reason: str, task_id: str | None = None) -> Approval:
         for a in self._approvals.values():
             if (a.status == "PENDING" and a.tenant == req.tenant and a.capability_key == req.capability_key
-                    and a.operation == req.operation and a.scope_task == task_id):
+                    and a.operation == req.operation and a.scope_task == task_id
+                    and a.input_digest == req.input_digest):
                 return a  # no duplicate approval requests
         a = Approval(new_id("apr_"), req.tenant, req.capability_key, req.operation, req.actor, reason,
-                     scope_task=task_id)
+                     scope_task=task_id, input_digest=req.input_digest)
         self._approvals[a.id] = a
         return a
 
@@ -196,6 +204,10 @@ class PolicyEngine:
             raise ValueError(f"approval {approval_id} already {a.status}")
         if approver == a.requested_by:
             raise PermissionError("requester cannot approve their own request")
+        if grant and ttl is not None and (isinstance(ttl, bool)
+                                           or not isinstance(ttl, (int, float))
+                                           or not math.isfinite(ttl) or ttl <= 0):
+            raise ValueError("ttl must be a positive finite number of seconds")
         a.status = "GRANTED" if grant else "DENIED"
         a.approver = approver
         a.expires_at = time.time() + ttl if (grant and ttl) else None

@@ -61,7 +61,7 @@ async def bench_registry(n: int) -> dict:
     gc.collect()
     base = rss_mb()
     t = time.perf_counter()
-    orch.registry.register_many((synth(i) for i in range(n)), factory=handler)
+    orch.registry.register_many((synth(i) for i in range(n)), activate=True, factory=handler)  # trusted synth fleet
     reg_s = time.perf_counter() - t
     gc.collect()
     mem = rss_mb() - base

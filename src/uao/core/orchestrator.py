@@ -234,8 +234,13 @@ class Orchestrator:
             return fail(UAOError(ErrorCategory.UNSUPPORTED_OPERATION,
                                  f"{rec.key} has no operation {operation!r}", retryable=False))
         # ---- policy (outside the model, cannot be overridden by context)
+        import hashlib as _hashlib
+        import json as _json
+        _digest = "sha256:" + _hashlib.sha256(_json.dumps(
+            {"capability": rec.key, "operation": operation, "input": input},
+            sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         preq = PolicyRequest(tenant, actor, rec.key, rec.capability_id, operation, rec.risk, rec.kind.value,
-                             manifest.permissions)
+                             manifest.permissions, input_digest=_digest)
         decision = self.policy.evaluate(preq, task_id)
         prov["policy_version"] = decision.policy_version
         if decision.effect is Effect.DENY:
@@ -325,7 +330,15 @@ class Orchestrator:
             except UAOError as e:
                 err = e
             except asyncio.TimeoutError:
-                err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                # wait_for may fire after the request was sent (socket timeouts are
+                # per-operation idle, and the worker thread keeps running), so for
+                # a non-idempotent operation the outcome is unknown, not retryable.
+                if op.idempotent:
+                    err = UAOError(ErrorCategory.TIMEOUT, f"{rec.key}.{operation} exceeded {timeout}s")
+                else:
+                    err = UAOError(ErrorCategory.UNKNOWN,
+                                   f"{rec.key}.{operation} exceeded {timeout}s; outcome unknown",
+                                   code="outcome_unknown", retryable=False)
             except Exception as e:  # unclassified -> UNKNOWN, diagnostic kept privately
                 ref = new_id("diag_")
                 self._diagnostics[ref] = redact("".join(traceback.format_exception(e))[-4000:])
@@ -415,7 +428,7 @@ class Orchestrator:
         if run is None or run.status in (WorkflowStatus.SUCCEEDED, WorkflowStatus.FAILED, WorkflowStatus.CANCELED):
             return False
         self.events.emit("workflow.cancel_requested", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         actor=actor)
+                         tenant=run.tenant, actor=actor)
         if run.runner:
             run.runner.cancel()
             try:
@@ -444,7 +457,7 @@ class Orchestrator:
             run.tasks[tid] = ts
         self._runs[workflow_id] = run
         self.events.emit("workflow.resumed", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
-                         trace_id=run.trace_id)
+                         tenant=run.tenant, trace_id=run.trace_id)
         run.runner = asyncio.create_task(self._execute(run))
         return run
 

@@ -160,7 +160,8 @@ def test_resolve_and_conditions():
 
 # ---------------------------------------------------------------- policy
 def _req(risk=RiskClass.LOW, tenant="t1", key="cap@1"):
-    return PolicyRequest(tenant, "alice", key, key.split("@")[0], "run", risk, "tool")
+    return PolicyRequest(tenant, "alice", key, key.split("@")[0], "run", risk, "tool",
+                         input_digest="sha256:test-input")
 
 
 def test_policy_layers_and_approvals():
