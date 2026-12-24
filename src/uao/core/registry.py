@@ -14,6 +14,26 @@ Design for scale (see docs/adr/0002-registry-at-scale.md):
   and evicted when idle.
 * **Optimistic concurrency.** Every mutation bumps ``revision``; callers may pass
   ``expected_revision`` to get compare-and-set semantics.
+* **Lifecycle ownership (A238-C-002, minimal RBAC).** Every capability has an
+  authoritative ``owner_tenant`` bound at registration from the registrant's
+  identity (for the HTTP API, the token's tenant) -- never from the manifest's
+  caller-declared ``owner`` label. Capabilities registered by trusted host
+  code (built-ins, fleet loader, importer, bulk registration) belong to
+  tenant ``"default"`` unless the host provisions them for a tenant
+  explicitly. A lifecycle/state mutation naming a non-owner tenant is
+  refused (``AUTHORIZATION`` / HTTP 403) with a ``*_denied`` audit event
+  attributed to the owner tenant and one to the attempting tenant --
+  except a capability hidden from the attempting tenant by
+  ``permissions.tenants``, which answers exactly as a missing key
+  (``capability_not_found`` / HTTP 404, audit event to the owner only)
+  so the refusal is not an existence/owner oracle;
+  registering a key or a new version of a ``capability_id`` owned by another
+  tenant is refused the same way. Ownership gates lifecycle writes, not
+  invocation: the catalog stays shared for execution (subject to
+  ``permissions.tenants``). Documented exception: in-process calls that
+  pass no tenant (``tenant=None``) are the trusted host/operator path
+  (importer gates, fleet loading, provisioning) -- host code already has
+  full process access; the HTTP layer always passes the token's tenant.
 """
 from __future__ import annotations
 
@@ -38,6 +58,11 @@ from .types import (RISK_ORDER, CapabilityKind, ErrorCategory, LifecycleState, R
                     UAOError)
 
 _intern = sys.intern
+
+#: Owner of capabilities registered by trusted host code (built-ins, fleet
+#: loader, importer) when no tenant is provisioned explicitly. This is the
+#: same single tenant loopback/tokenless access acts as.
+DEFAULT_OWNER_TENANT = "default"
 
 
 def _version_key(v: str) -> tuple:
@@ -82,10 +107,10 @@ class CapabilityRecord:
     """Hot-index record. Deliberately tiny: ~10 pointer-sized fields."""
 
     __slots__ = ("key", "capability_id", "version", "kind", "state", "risk", "tags", "ops",
-                 "revision", "owner", "protocol", "cost", "weight", "health", "tenants",
-                 "registered_by", "evidence_ref", "approval_ref")
+                 "revision", "owner", "owner_tenant", "protocol", "cost", "weight", "health",
+                 "tenants", "registered_by", "evidence_ref", "approval_ref")
 
-    def __init__(self, m: Manifest):
+    def __init__(self, m: Manifest, owner_tenant: str = DEFAULT_OWNER_TENANT):
         self.key = _intern(m.key)
         self.capability_id = _intern(m.capability_id)
         self.version = _intern(m.version)
@@ -95,7 +120,11 @@ class CapabilityRecord:
         self.tags = tuple(sorted({_intern(t) for t in m.tags}))  # tuple: ~4x smaller than frozenset
         self.ops = tuple(_intern(o) for o in m.operations)
         self.revision = 0
+        # ``owner`` is the manifest's caller-declared label (informational);
+        # ``owner_tenant`` is the authoritative lifecycle owner, bound from
+        # the registrant's identity at registration and never changed after.
         self.owner = _intern(m.owner)
+        self.owner_tenant = _intern(owner_tenant)
         self.protocol = _intern(m.protocol)
         self.cost = float(m.cost.get("per_call", 0.0)) if m.cost else 0.0
         self.weight = float(m.config.get("weight", 1.0)) if m.config else 1.0
@@ -115,7 +144,8 @@ class CapabilityRecord:
         return {"key": self.key, "capability_id": self.capability_id, "version": self.version,
                 "kind": self.kind.value, "state": self.state.value, "risk_class": self.risk.value,
                 "tags": sorted(self.tags), "operations": list(self.ops), "revision": self.revision,
-                "owner": self.owner, "protocol": self.protocol, "cost_per_call": self.cost,
+                "owner": self.owner, "owner_tenant": self.owner_tenant,
+                "protocol": self.protocol, "cost_per_call": self.cost,
                 "registered_by": self.registered_by, "evidence_ref": self.evidence_ref,
                 "approval_ref": self.approval_ref,
                 "health": self.health.to_dict() if self.health else None}
@@ -271,8 +301,11 @@ class CapabilityRegistry:
 
     def __init__(self, events: EventLog | None = None, manifests: ManifestStore | None = None,
                  *, breaker_threshold: int = 5):
-        self.events = events or EventLog()
-        self.manifests = manifests or ManifestStore()
+        # ``is not None``, not truthiness: an empty EventLog/ManifestStore
+        # is falsy via __len__, and ``events or EventLog()`` silently gave
+        # the registry a private log whose events never reached /events.
+        self.events = events if events is not None else EventLog()
+        self.manifests = manifests if manifests is not None else ManifestStore()
         self._records: dict[str, CapabilityRecord] = {}
         # id -> record (single version, the common case) or {version: record}.
         self._by_id: dict[str, Any] = {}
@@ -286,41 +319,124 @@ class CapabilityRegistry:
         self.breaker_threshold = breaker_threshold
 
     # ------------------------------------------------------------------ write path
+    def _deny_ownership(self, event_type: str, subject: str, *, owner_tenant: str,
+                        tenant: str, actor: str, action: str,
+                        data: dict[str, Any] | None = None,
+                        hidden: bool = False) -> None:
+        """Emit the denied-attempt audit events and raise ``AUTHORIZATION``.
+
+        One copy is attributed to the owner tenant so the victim sees the
+        attempt in its ``/events``; one to the attempting tenant so the
+        attempt is on its own record. The capability is never touched.
+
+        ``hidden`` (the capability is restricted by ``permissions.tenants``
+        away from the attempting tenant): the refusal answers exactly as
+        a missing key (``capability_not_found`` / HTTP 404, no owner
+        named) and the audit event goes to the owner only, so neither
+        the response nor the attempter's ``/events`` confirms that the
+        hidden capability exists -- the same hiding as the single GET.
+        """
+        payload = {"action": action, "owner_tenant": owner_tenant,
+                   "attempted_by_tenant": tenant, **(data or {})}
+        audiences = (owner_tenant,) if hidden else (owner_tenant, tenant)
+        for audience in audiences:
+            self.events.emit(event_type, "uao.registry", subject, actor=actor,
+                             tenant=audience, data=dict(payload))
+        if hidden and action == "register":
+            # A collision refusal inherently reveals the id is taken;
+            # it must not also name the hidden owner.
+            raise UAOError(ErrorCategory.AUTHORIZATION,
+                           f"capability {subject} may not be registered by "
+                           f"tenant {tenant!r}",
+                           code="capability_not_owned", retryable=False)
+        if hidden:
+            # Generic message: echoing the key would confirm nothing the
+            # caller did not supply, but the A-01 matrix forbids the marker.
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                           "unknown capability",
+                           code="capability_not_found", retryable=False)
+        raise UAOError(ErrorCategory.AUTHORIZATION,
+                       f"capability {subject} is owned by tenant {owner_tenant!r}; "
+                       f"tenant {tenant!r} may not {action} it",
+                       code="capability_not_owned", retryable=False)
+
+    def _check_owner(self, rec: CapabilityRecord, tenant: str | None, *,
+                     actor: str, action: str,
+                     data: dict[str, Any] | None = None) -> None:
+        """Refuse a mutation by a non-owner tenant (``tenant=None`` is the
+        documented trusted host/operator path). ``owner_tenant`` is
+        immutable, so this check needs no lock."""
+        if tenant is not None and tenant != rec.owner_tenant:
+            event_type = ("capability.state_change_denied" if action == "state_change"
+                          else "capability.mutation_denied")
+            hidden = rec.tenants is not None and tenant not in rec.tenants
+            self._deny_ownership(event_type, rec.key, owner_tenant=rec.owner_tenant,
+                                 tenant=tenant, actor=actor, action=action, data=data,
+                                 hidden=hidden)
+
     def register(self, manifest: Manifest | dict[str, Any], *, factory: Callable[..., Any] | None = None,
-                 activate: bool = False, actor: str = "system", emit: bool = True) -> CapabilityRecord:
+                 activate: bool = False, actor: str = "system", emit: bool = True,
+                 owner_tenant: str = DEFAULT_OWNER_TENANT) -> CapabilityRecord:
         """Register a capability. It starts ``DISCOVERED`` unless ``activate`` is set.
+
+        ``owner_tenant`` is the authoritative lifecycle owner, bound from
+        the registrant's identity (the API passes the token's tenant; host
+        code defaults to ``"default"``). Re-registering a key -- or any
+        version of a ``capability_id`` -- owned by another tenant is
+        refused ``AUTHORIZATION`` with a ``capability.registration_denied``
+        audit event to the owner; the manifest's ``owner`` label never
+        binds ownership.
 
         ``activate=True`` walks the full gated path (QUARANTINED → … → ACTIVE),
         recording each step, and is meant for trusted, internally-built
         capabilities. External imports must go through :mod:`uao.importer`.
         """
+        if not isinstance(owner_tenant, str) or not owner_tenant:
+            raise UAOError(ErrorCategory.INVALID_INPUT, "owner_tenant must be a non-empty string",
+                           code="invalid_owner_tenant", retryable=False)
         m = manifest if isinstance(manifest, Manifest) else parse_manifest(manifest)
+        denied: CapabilityRecord | None = None
         with self._lock:
-            if m.key in self._records:
+            cur = self._by_id.get(m.capability_id)
+            siblings = (cur,) if isinstance(cur, CapabilityRecord) else tuple((cur or {}).values())
+            foreign = next((r for r in siblings if r.owner_tenant != owner_tenant), None)
+            if foreign is not None:
+                denied = foreign
+            elif m.key in self._records:
                 raise UAOError(ErrorCategory.INVALID_INPUT, f"capability {m.key} already registered "
                                "(versions are immutable; publish a new version)",
                                code="duplicate_capability", retryable=False)
-            rec = CapabilityRecord(m)
-            rec.registered_by = actor
-            self.manifests.put(m)
-            self._records[rec.key] = rec
-            cur = self._by_id.get(rec.capability_id)
-            if cur is None:
-                self._by_id[rec.capability_id] = rec
-            elif isinstance(cur, CapabilityRecord):
-                self._by_id[rec.capability_id] = {cur.version: cur, rec.version: rec}
             else:
-                cur[rec.version] = rec
-            for op in rec.ops:
-                self._by_op.setdefault(op, set()).add(rec.key)
-            self._by_kind.setdefault(rec.kind, set()).add(rec.key)
-            for t in rec.tags:
-                self._by_tag.setdefault(t, set()).add(rec.key)
-            if factory is not None:
-                self._factories[rec.key] = factory
+                rec = CapabilityRecord(m, owner_tenant=owner_tenant)
+                rec.registered_by = actor
+                self.manifests.put(m)
+                self._records[rec.key] = rec
+                if cur is None:
+                    self._by_id[rec.capability_id] = rec
+                elif isinstance(cur, CapabilityRecord):
+                    self._by_id[rec.capability_id] = {cur.version: cur, rec.version: rec}
+                else:
+                    cur[rec.version] = rec
+                for op in rec.ops:
+                    self._by_op.setdefault(op, set()).add(rec.key)
+                self._by_kind.setdefault(rec.kind, set()).add(rec.key)
+                for t in rec.tags:
+                    self._by_tag.setdefault(t, set()).add(rec.key)
+                if factory is not None:
+                    self._factories[rec.key] = factory
+        if denied is not None:
+            self._deny_ownership(
+                "capability.registration_denied", m.key,
+                owner_tenant=denied.owner_tenant, tenant=owner_tenant,
+                actor=actor, action="register",
+                data={"capability_id": m.capability_id, "version": m.version},
+                hidden=denied.tenants is not None
+                and owner_tenant not in denied.tenants)
         if emit:
             self.events.emit("capability.registered", "uao.registry", rec.key, actor=actor,
-                             data={"digest": m.digest, "kind": rec.kind.value})
+                             tenant=rec.owner_tenant,
+                             data={"digest": m.digest, "kind": rec.kind.value,
+                                   "owner_tenant": rec.owner_tenant})
         if activate:
             for st in ACTIVATION_PATH:
                 self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit,
@@ -328,24 +444,53 @@ class CapabilityRegistry:
         return rec
 
     def register_many(self, manifests: Iterable[Manifest], *, activate: bool = False,
-                      factory: Callable[..., Any] | None = None) -> int:
-        """Bulk registration for large fleets (one summary event instead of N*6)."""
+                      factory: Callable[..., Any] | None = None,
+                      owner_tenant: str = DEFAULT_OWNER_TENANT,
+                      actor: str = "system") -> int:
+        """Bulk registration for large fleets (one summary event instead of N*6).
+
+        Trusted host path: ``activate=True`` sets ACTIVE directly, as
+        before. Ownership still applies per capability: a manifest whose
+        ``capability_id`` is owned by another tenant is refused (and
+        audited) exactly as in :meth:`register`; capabilities registered
+        before the refusal stay registered.
+        """
         n = 0
         for m in manifests:
-            rec = self.register(m, factory=factory, emit=False)
+            rec = self.register(m, factory=factory, emit=False,
+                                owner_tenant=owner_tenant, actor=actor)
             if activate:
                 rec.state = LifecycleState.ACTIVE
                 rec.revision += len(ACTIVATION_PATH)
                 self._active.add(rec.key)
             n += 1
         self.events.emit("capability.bulk_registered", "uao.registry", "*",
-                         data={"count": n, "activated": activate})
+                         actor=actor, tenant=owner_tenant,
+                         data={"count": n, "activated": activate,
+                               "owner_tenant": owner_tenant})
         return n
 
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
                    expected_revision: int | None = None, emit: bool = True,
                    evidence_ref: str | None = None, approval_ref: str | None = None,
-                   trusted: bool = False) -> CapabilityRecord:
+                   trusted: bool = False, tenant: str | None = None) -> CapabilityRecord:
+        """Move a capability through its lifecycle.
+
+        Ownership is checked before revision/validity so a non-owner
+        learns nothing beyond the refusal and the attempt is always
+        audited: ``tenant`` naming a non-owner tenant raises
+        ``AUTHORIZATION`` (HTTP 403) and emits
+        ``capability.state_change_denied`` to the owner and attempting
+        tenants -- or, when the capability is hidden from that tenant by
+        ``permissions.tenants``, ``capability_not_found`` (HTTP 404, as
+        a missing key) with the event to the owner only.
+        ``tenant=None`` is the documented trusted host/operator
+        path; the HTTP layer always passes the token's tenant. The
+        lifecycle triple below still applies within the owner tenant
+        (registrar cannot self-approve a gated capability).
+        """
+        self._check_owner(self.get(key), tenant, actor=actor, action="state_change",
+                          data={"to": to.value, "reason": reason[:200]})
         with self._lock:
             rec = self.get(key)
             if expected_revision is not None and rec.revision != expected_revision:
@@ -405,25 +550,38 @@ class CapabilityRegistry:
                 if self._pinned.get(rec.capability_id) == key:
                     del self._pinned[rec.capability_id]
         if emit:
+            # Attributed to the owner tenant: the owner sees lifecycle
+            # changes to its capability in its /events whoever (owner
+            # tenant or trusted host) performed them.
             self.events.emit("capability.state_changed", "uao.registry", key, actor=actor,
+                             tenant=rec.owner_tenant,
                              data={"from": src.value, "to": to.value, "reason": reason,
-                                   "revision": rec.revision})
+                                   "revision": rec.revision,
+                                   "owner_tenant": rec.owner_tenant})
         return rec
 
-    def disable(self, key: str, *, actor: str = "system", reason: str = "") -> CapabilityRecord:
-        return self.transition(key, LifecycleState.DISABLED, actor=actor, reason=reason)
+    def disable(self, key: str, *, actor: str = "system", reason: str = "",
+                tenant: str | None = None) -> CapabilityRecord:
+        return self.transition(key, LifecycleState.DISABLED, actor=actor, reason=reason,
+                               tenant=tenant)
 
-    def revoke(self, key: str, *, actor: str = "system", reason: str = "") -> CapabilityRecord:
-        return self.transition(key, LifecycleState.REVOKED, actor=actor, reason=reason)
+    def revoke(self, key: str, *, actor: str = "system", reason: str = "",
+               tenant: str | None = None) -> CapabilityRecord:
+        return self.transition(key, LifecycleState.REVOKED, actor=actor, reason=reason,
+                               tenant=tenant)
 
-    def pin(self, capability_id: str, version: str) -> None:
+    def pin(self, capability_id: str, version: str, *, tenant: str | None = None,
+            actor: str = "system") -> None:
         rec = self.get(f"{capability_id}@{version}")
+        self._check_owner(rec, tenant, actor=actor, action="pin")
         if rec.state is not LifecycleState.ACTIVE:
             raise UAOError(ErrorCategory.INVALID_INPUT, "only ACTIVE versions can be pinned")
         self._pinned[capability_id] = rec.key
 
-    def bind_factory(self, key: str, factory: Callable[..., Any]) -> None:
-        self.get(key)
+    def bind_factory(self, key: str, factory: Callable[..., Any], *,
+                     tenant: str | None = None, actor: str = "system") -> None:
+        rec = self.get(key)
+        self._check_owner(rec, tenant, actor=actor, action="bind_factory")
         self._factories[key] = factory
 
     def factory(self, key: str) -> Callable[..., Any] | None:
@@ -569,8 +727,10 @@ class CapabilityRegistry:
         if rec is not None:
             rec.stats().record(ok, latency_ms)
 
-    def reset_health(self, key: str) -> None:
+    def reset_health(self, key: str, *, tenant: str | None = None,
+                     actor: str = "system") -> None:
         rec = self.get(key)
+        self._check_owner(rec, tenant, actor=actor, action="reset_health")
         rec.health = None
 
     def memory_estimate(self) -> dict[str, int]:

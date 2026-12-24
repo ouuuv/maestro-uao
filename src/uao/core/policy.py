@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import enum
 import fnmatch
-import math
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -204,9 +204,9 @@ class PolicyEngine:
             raise ValueError(f"approval {approval_id} already {a.status}")
         if approver == a.requested_by:
             raise PermissionError("requester cannot approve their own request")
-        if grant and ttl is not None and (isinstance(ttl, bool)
+        if ttl is not None and (isinstance(ttl, bool)
                                            or not isinstance(ttl, (int, float))
-                                           or not math.isfinite(ttl) or ttl <= 0):
+                                           or not 0 < ttl <= sys.float_info.max):
             raise ValueError("ttl must be a positive finite number of seconds")
         a.status = "GRANTED" if grant else "DENIED"
         a.approver = approver

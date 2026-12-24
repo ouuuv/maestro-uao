@@ -18,6 +18,8 @@ Guarantees implemented here (and tested in ``tests/``):
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import sys
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -28,7 +30,7 @@ from ..adapters.pool import ConnectorPool
 from .actors import ActorRuntime
 from .context import ContextEngine, MemoryResolver
 from .events import EventLog
-from .idempotency import IdempotencyStore
+from .idempotency import IdempotencyConflict, IdempotencyStore, request_fingerprint
 from .observability import Metrics
 from .plan import Plan, TaskSpec, evaluate_when, resolve
 from .policy import Effect, PolicyEngine, PolicyRequest
@@ -43,6 +45,66 @@ from .types import (Envelope, ErrorCategory, ErrorInfo, ExecutionStatus, Invocat
 #: Errors after which trying a *different* capability is safe (the call provably did not take effect).
 FALLBACK_SAFE = frozenset({ErrorCategory.RATE_LIMITED, ErrorCategory.TRANSIENT_UNAVAILABLE,
                            ErrorCategory.UNSUPPORTED_OPERATION, ErrorCategory.AUTHENTICATION})
+
+#: Idempotency keys are stored (tenant-scoped) for the store TTL; cap them.
+MAX_IDEMPOTENCY_KEY = 255
+
+
+def _require_finite_positive(name: str, value: Any) -> None:
+    """Reject NaN/Infinity/non-positive durations from any caller, JSON or
+    not (C-008): ``wait_for(inf)`` and ``time.time() + nan`` deadlines would
+    silently disable the very bound the caller asked for. The bound is a
+    comparison, not ``math.isfinite``: that raises OverflowError on a huge
+    int (``10**400`` from JSON), and such a value crashes ``wait_for`` /
+    ``time.time() + value`` the same way, so it is refused here too."""
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not 0 < value <= sys.float_info.max:
+        raise UAOError(ErrorCategory.INVALID_INPUT,
+                       f"{name} must be a positive finite number of seconds",
+                       code=f"invalid_{name}", retryable=False)
+
+#: Categories where fallback to a *different* candidate is contained only
+#: when the operation is declared idempotent (repeating it is safe even if
+#: the first attempt may have taken effect). Audit-238 C-006: UNKNOWN and
+#: PERMANENT_FAILURE used to exit containment entirely, so one buggy
+#: candidate failed an idempotent operation that a backup could serve.
+IDEMPOTENT_FALLBACK = frozenset({ErrorCategory.TIMEOUT, ErrorCategory.OUTPUT_INVALID,
+                                 ErrorCategory.UNKNOWN, ErrorCategory.PERMANENT_FAILURE})
+
+
+def classify_exception(e: Exception, *, idempotent: bool) -> UAOError:
+    """Classify a raw capability exception into the taxonomy (C-006).
+
+    Known families get their real category instead of the UNKNOWN bin:
+    permission, unsupported, timeout and connection failures, and
+    deterministic programming/integration errors (arithmetic, value/type,
+    lookup, attribute) as PERMANENT_FAILURE. Anything else stays UNKNOWN.
+    Timeout/connection failures on a *non-idempotent* operation may have
+    taken effect before failing, so -- like the wait_for timeout path --
+    they are UNKNOWN/outcome_unknown and never retryable or fallback-safe;
+    on an idempotent operation they keep their category and retry policy
+    applies. Retry of UNKNOWN itself is still never blind (resilience).
+    """
+    msg = redact(f"{type(e).__name__}: {e}")[:300]
+    if isinstance(e, PermissionError):
+        return UAOError(ErrorCategory.AUTHORIZATION, msg, code="capability_authorization",
+                        retryable=False)
+    if isinstance(e, NotImplementedError):
+        return UAOError(ErrorCategory.UNSUPPORTED_OPERATION, msg,
+                        code="capability_unsupported", retryable=False)
+    if isinstance(e, (TimeoutError, ConnectionError, EOFError)):
+        if not idempotent:
+            return UAOError(ErrorCategory.UNKNOWN, f"{msg}; outcome unknown",
+                            code="outcome_unknown", retryable=False)
+        category = (ErrorCategory.TIMEOUT if isinstance(e, TimeoutError)
+                    else ErrorCategory.TRANSIENT_UNAVAILABLE)
+        return UAOError(category, msg, code="capability_transient")
+    if isinstance(e, (ArithmeticError, ValueError, TypeError, LookupError, AttributeError)):
+        return UAOError(ErrorCategory.PERMANENT_FAILURE, msg, code="capability_error",
+                        retryable=False)
+    return UAOError(ErrorCategory.UNKNOWN, msg, retryable=False)
 
 
 @dataclass(slots=True)
@@ -118,9 +180,15 @@ class Orchestrator:
                  secrets: SecretResolver | None = None, pool: ConnectorPool | None = None,
                  events: EventLog | None = None, metrics: Metrics | None = None):
         self.config = config or OrchestratorConfig()
+        _require_finite_positive("timeout", self.config.default_timeout)
         self.store = store or MemoryStore()
-        self.events = events or (registry.events if registry else EventLog(sink=self.store.append_event))
-        self.registry = registry or CapabilityRegistry(self.events, breaker_threshold=self.config.breaker_threshold)
+        # ``is not None``: an empty EventLog/registry is falsy via __len__;
+        # truthiness here would silently swap in a different log/registry
+        # and capability events would never reach /events.
+        self.events = events if events is not None else (
+            registry.events if registry is not None else EventLog(sink=self.store.append_event))
+        self.registry = registry if registry is not None else CapabilityRegistry(
+            self.events, breaker_threshold=self.config.breaker_threshold)
         self.policy = policy or PolicyEngine()
         self.pool = pool or ConnectorPool(self.registry, secrets=secrets, actors=ActorRuntime(self.store))
         self.metrics = metrics or Metrics()
@@ -138,8 +206,13 @@ class Orchestrator:
 
     # ================================================================ registration sugar
     def register(self, manifest: Any, factory: Callable[..., Any] | None = None, *,
-                 activate: bool = True) -> CapabilityRecord:
-        return self.registry.register(manifest, factory=factory, activate=activate)
+                 activate: bool = True, owner_tenant: str = "default",
+                 actor: str = "system") -> CapabilityRecord:
+        """Trusted host registration: the capability's lifecycle owner is
+        ``owner_tenant`` (``"default"`` for built-ins/local capabilities
+        unless the host provisions it for a tenant explicitly)."""
+        return self.registry.register(manifest, factory=factory, activate=activate,
+                                      owner_tenant=owner_tenant, actor=actor)
 
     # ================================================================ delegation engine
     async def invoke(self, capability: str | None = None, operation: str = "run", input: Any = None, *,
@@ -152,16 +225,62 @@ class Orchestrator:
         """Invoke one capability (explicit id or selected by ``query``) and return an Envelope.
 
         Never raises for capability failures -- the error is classified inside the Envelope.
+        Caller errors raise UAOError instead: a non-finite/non-positive
+        ``timeout``, an over-long idempotency key, or reusing an idempotency
+        key for a different request (``idempotency_conflict``, HTTP 409).
         """
+        _require_finite_positive("timeout", timeout)
         kw = dict(capability=capability, operation=operation, input=input, query=query, tenant=tenant,
                   actor=actor, workflow_id=workflow_id or "adhoc", task_id=task_id or new_id("tsk_"),
                   timeout=timeout, max_attempts=max_attempts, actor_id=actor_id,
                   output_schema=output_schema, fallback=fallback, trace_id=trace_id or new_id("trc_"),
                   context=context or {})
         if idempotency_key:
-            scoped = f"{tenant}:{idempotency_key}"
-            return await self.idem.run(scoped, lambda: self._delegate(idempotency_key=scoped, **kw),
-                                       cache_if=lambda e: e.status is ExecutionStatus.SUCCEEDED)
+            if not isinstance(idempotency_key, str) or len(idempotency_key) > MAX_IDEMPOTENCY_KEY:
+                raise UAOError(ErrorCategory.INVALID_INPUT,
+                               f"idempotency_key must be a string of at most "
+                               f"{MAX_IDEMPOTENCY_KEY} characters",
+                               code="invalid_idempotency_key", retryable=False)
+            # Length-prefixed tenant scope: "a:b"+"c" must not collide with
+            # "a"+"b:c" across tenants.
+            scoped = f"{len(tenant)}:{tenant}:{idempotency_key}"
+            if query is not None:
+                query.tags = list(query.tags or ())
+                query.any_tags = list(query.any_tags or ())
+                query.exclude = list(query.exclude or ())
+            fingerprint = request_fingerprint(
+                tenant=tenant, capability=capability, operation=operation, input=input,
+                query=None if query is None else {
+                    # Selection identity only: limit/scan_limit are tuning
+                    # (and _delegate mutates limit), tenant is bound above.
+                    "operation": query.operation,
+                    "kind": getattr(query.kind, "value", query.kind),
+                    "tags": sorted(query.tags or ()),
+                    "any_tags": sorted(query.any_tags or ()),
+                    "capability_id": query.capability_id,
+                    "max_risk": getattr(query.max_risk, "value", query.max_risk),
+                    "exclude": sorted(query.exclude or ()),
+                    "max_cost": query.max_cost},
+                # Request-shaping parameters: replaying under a different
+                # output_schema would bypass its validation, and context /
+                # fallback change what executes.
+                context=context or {}, output_schema=output_schema or None,
+                fallback=fallback)
+            try:
+                return await self.idem.run(
+                    scoped, lambda: self._delegate(idempotency_key=scoped, **kw),
+                    cache_if=lambda e: e.status is ExecutionStatus.SUCCEEDED,
+                    fingerprint=fingerprint)
+            except IdempotencyConflict:
+                self.events.emit(
+                    "security.idempotency_conflict", "uao.orchestrator", capability or "?",
+                    tenant=tenant, actor=actor,
+                    data={"operation": operation,
+                          "key_sha256": hashlib.sha256(scoped.encode()).hexdigest()[:16],
+                          "fingerprint": fingerprint[:16]})
+                raise UAOError(ErrorCategory.INVALID_INPUT,
+                               "idempotency key was already used for a different request",
+                               code="idempotency_conflict", retryable=False) from None
         return await self._delegate(idempotency_key=f"{kw['task_id']}:{new_id()}", **kw)
 
     async def _delegate(self, *, capability: str | None, operation: str, input: Any, query: Query | None,
@@ -201,7 +320,7 @@ class Orchestrator:
                 return env
             idempotent = env.provenance.get("idempotent", False)
             if env.error.category not in FALLBACK_SAFE and not (
-                    idempotent and env.error.category in (ErrorCategory.TIMEOUT, ErrorCategory.OUTPUT_INVALID)):
+                    idempotent and env.error.category in IDEMPOTENT_FALLBACK):
                 return env
             self.metrics.inc("fallbacks", capability=cand.record.capability_id)
         assert env is not None
@@ -290,6 +409,11 @@ class Orchestrator:
         retry = self.config.retry
         attempts_allowed = max_attempts or retry.max_attempts
         timeout = timeout or op.timeout_seconds or self.config.default_timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
+                or not 0 < timeout <= sys.float_info.max:
+            return fail(UAOError(ErrorCategory.INVALID_INPUT,
+                                 "operation timeout must be a positive finite number",
+                                 code="invalid_timeout", retryable=False))
         cap_bh = self._bulkhead(self._caps, rec.key, int(limits.get("max_concurrency",
                                                                      self.config.capability_concurrency)))
         ten_bh = self._bulkhead(self._tenants, tenant, self.config.tenant_max_inflight)
@@ -348,13 +472,13 @@ class Orchestrator:
                     err = UAOError(ErrorCategory.UNKNOWN,
                                    f"{rec.key}.{operation} exceeded {timeout}s; outcome unknown",
                                    code="outcome_unknown", retryable=False)
-            except Exception as e:  # unclassified -> UNKNOWN, diagnostic kept privately
+            except Exception as e:  # classified by family (C-006), diagnostic kept privately
                 ref = new_id("diag_")
                 self._diagnostics[ref] = redact("".join(traceback.format_exception(e))[-4000:])
                 if len(self._diagnostics) > 10_000:
                     self._diagnostics.pop(next(iter(self._diagnostics)))
-                err = UAOError(ErrorCategory.UNKNOWN, redact(f"{type(e).__name__}: {e}")[:300],
-                               retryable=False, diagnostic_ref=ref)
+                err = classify_exception(e, idempotent=op.idempotent)
+                err.diagnostic_ref = ref
             latency = (time.perf_counter() - t0) * 1000
             infra_failure = err.category not in (ErrorCategory.INVALID_INPUT, ErrorCategory.AUTHORIZATION,
                                                  ErrorCategory.UNSUPPORTED_OPERATION, ErrorCategory.CANCELED)
@@ -383,6 +507,7 @@ class Orchestrator:
 
     # ================================================================ approvals
     def approve(self, approval_id: str, approver: str, grant: bool = True, ttl: float | None = 3600) -> None:
+        _require_finite_positive("ttl", ttl)
         a = self.policy.decide_approval(approval_id, approver, grant, ttl)
         self.events.emit("approval.decided", "uao.policy", a.capability_key, tenant=a.tenant,
                          task_id=a.scope_task, actor=approver, data={"approval_id": a.id, "status": a.status})
@@ -401,6 +526,7 @@ class Orchestrator:
     async def submit(self, plan: Plan | dict[str, Any], *, inputs: dict[str, Any] | None = None,
                      tenant: str = "default", actor: str = "user", deadline: float | None = None,
                      workflow_id: str | None = None) -> WorkflowRun:
+        _require_finite_positive("deadline", deadline)
         p = plan if isinstance(plan, Plan) else Plan.from_dict(plan, max_tasks=self.config.max_plan_tasks)
         wid = workflow_id or new_id("wf_")
         existing = self._runs.get(wid)
@@ -436,6 +562,12 @@ class Orchestrator:
         return run
 
     async def wait(self, workflow_id: str, timeout: float | None = None) -> WorkflowRun:
+        if timeout is not None and (isinstance(timeout, bool)
+                                    or not isinstance(timeout, (int, float))
+                                    or not 0 <= timeout <= sys.float_info.max):
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "timeout must be a finite, non-negative number of seconds",
+                           code="invalid_timeout", retryable=False)
         run = self._runs[workflow_id]
         await asyncio.wait_for(run.done.wait(), timeout)
         return run
@@ -627,6 +759,9 @@ class Orchestrator:
         query = Query(capability_id=spec.capability, operation=spec.operation, kind=spec.kind,
                       tags=spec.tags, tenant=run.tenant)
         remaining = (run.deadline - time.time()) if run.deadline else None
+        if remaining is not None and remaining <= 0:
+            return None, UAOError(ErrorCategory.TIMEOUT, "workflow deadline exceeded",
+                                  retryable=False).info()
         timeout = min(x for x in (spec.timeout, remaining) if x) if (spec.timeout or remaining) else None
         while True:
             env = await self.invoke(spec.capability, spec.operation, input, query=query, tenant=run.tenant,
