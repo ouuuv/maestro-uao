@@ -5,7 +5,62 @@ version; production readiness is not claimed (see `docs/BLOCKERS.md`, BLK-06).
 The first tagged release will start this changelog with its changes, migration
 notes, SBOM artifact, and list of untested gates, per `GOVERNANCE.md`.
 
+The package version in `pyproject.toml` is `0.1.0`; that number is a package
+version, not a tagged release. The two lists below state what the current
+0.1.0 tree does and does not prove, so the number cannot be read as more
+than it is.
+
+## What 0.1.0 proves (with reproduction)
+
+- A universal-coordinator identity decided by the owner on 2026-12-24
+  ("منسّق شامل بلا استثناء"), recorded in `docs/OWNER_QUESTIONS.md` Q2/Q3,
+  with a falsifiable universality matrix and declared gaps in
+  `docs/UNIVERSALITY_MATRIX.md`.
+- One composite workflow coordinating a human, a (simulated) device and an
+  agent through the same kernel with no domain code in the kernel, in one
+  command with no network:
+  `PYTHONPATH=src python examples/universal_coordinator.py`
+  (covered by `tests/test_universal_example.py`).
+- Addressable scale on a single host, single process: 1,000,000 registered
+  capabilities, 1,000,000 addressable virtual agents with at most 10,000
+  active in memory, 1,000 live connectors, 20,000/20,000 successful
+  invocations. Reproduce:
+  `python benchmarks/scale.py --capabilities 1000000 --agents 1000000 --invocations 200000`
+  (environment and honest reading in `benchmarks/RESULTS.md`).
+- Tenant-bound API tokens (`token:actor:tenant`) with tenant filtering on
+  write, read/control and execution paths, and classified, contained
+  failures with a hash-chained event log (HMAC-SHA256 when
+  `UAO_EVENT_HMAC_KEY` is set; without a key it detects naive tampering
+  only).
+
+## What 0.1.0 does not prove
+
+- Production readiness, high availability, or multi-host distribution
+  (BLK-01, BLK-02, BLK-05, BLK-06).
+- Real OT connectors or industrial safety behavior (BLK-03); the OT path is
+  a simulator behind a read-only-by-default gateway boundary.
+- Encryption at rest with production key management (BLK-04).
+- Planner quality with a real language model (BLK-07).
+- Human DONE acceptance by a named reviewer (BLK-08).
+- Any working model for coordinating a state agency or a state: that class
+  is named in the identity and declared as a gap with zero proof in
+  `docs/UNIVERSALITY_MATRIX.md`. Coordination grants no authority over any
+  person, organization, device or state.
+- Complete RBAC / capability ownership (audit-238 C-002 remains open in the
+  RBAC plan), and exactly-once delivery in the distributed tier
+  (at-least-once with idempotency keys; exactly-once is not claimed).
+
+## Blockers statement (BLK)
+
+BLK-01..BLK-08 in `docs/BLOCKERS.md` all remain open. Nothing in this
+changelog, the identity decision, or the example above closes any BLK gate;
+each gate closes only with the external evidence its record specifies.
+
 ## Unreleased
 
+- Identity: universal coordinator ("منسّق شامل بلا استثناء") decided by the
+  owner 2026-12-24; README identity, OWNER_QUESTIONS Q2/Q3, universality
+  matrix with declared gaps, and the human+device+agent composite example.
+  The signed owner statement V7 is unchanged.
 - Signed identity decision T0-01 merged (`docs/IDENTITY_DECISION.md`):
   `ouuuv/maestro-uao` is the sole canonical repository.
