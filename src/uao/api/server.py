@@ -9,7 +9,8 @@ GET  /capabilities?kind=&tag=&state=&q=&offset=&limit=
 GET  /capabilities/{key}
 POST /capabilities                {"manifest": {...}}          -> DISCOVERED (external path)
 POST /capabilities/{key}/state    {"to": "DISABLED", "reason": "..."}
-POST /invoke                      {"capability"|"query", "operation", "input", ...}
+POST /invoke                      {"capability"|"query", "operation", "input",
+                                   "approval_id"?, "idempotency_key"?, "timeout"?}
 POST /workflows                   {"plan": {...}, "inputs": {...}, "deadline": s}
 GET  /workflows                   list
 GET  /workflows/{id}              status + tasks
@@ -36,7 +37,25 @@ Read/control paths after creation are tenant-filtered (A23-H-003): workflow
 lists, events and pending approvals show only the token tenant's, and a
 workflow or approval id belonging to another tenant answers 404 -- never
 403 -- so its existence is not revealed; resume checks the tenant before
-resuming. Capabilities are a shared catalog: entries whose manifest
+resuming.
+
+High-risk ``/invoke`` approval (A200-M-01): the first call answers
+``needs_approval`` with the server-issued ``approval_id`` in provenance;
+after a different actor grants it via ``POST /approvals/{id}`` (default
+grant TTL 3600s), the requester echoes the identical request with
+``"approval_id": "<that id>"`` in the body and the grant is consumed
+exactly once. The grant is bound to the token's tenant and actor,
+capability@version, operation and the canonical request digest, so the
+handle alone is not a bearer token: another actor, another tenant, or an
+altered request is refused with a ``failed`` envelope carrying an
+``approval_*`` code (HTTP 200, like other invoke outcomes; a cross-tenant
+handle answers exactly as an unknown one). A retry presenting no handle
+never consumes a grant -- it answers ``needs_approval`` with the standing
+handle and creates no new pending approval. Presenting a handle for a
+call that needs no approval is refused explicitly, never ignored and
+executed. ``task_id`` in the body is not accepted as an approval scope
+(it cannot consume a grant); only the server-issued handle can. A
+malformed ``approval_id`` (non-string, wrong shape, over-long) is 400. Capabilities are a shared catalog: entries whose manifest
 ``permissions.tenants`` restricts them to other tenants are hidden (404 by
 key). ``/stats`` counts attributable to a tenant (workflows, pending
 approvals, visible capabilities) are tenant-scoped, while pool/inflight/
@@ -120,7 +139,7 @@ import sys
 import urllib.parse
 from typing import Any, Iterable
 
-from ..core.orchestrator import Orchestrator
+from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
 from ..core.registry import Query
 from ..core.types import LifecycleState, UAOError
 
@@ -699,11 +718,18 @@ class APIServer:
                     self._audit("idempotency_key_mismatch", 400, method, target,
                                 tenant=tenant, actor=actor, peer=peer)
                     return 400, {"error": "conflicting idempotency keys"}, "application/json"
+                if "approval_id" in data and (not isinstance(data["approval_id"], str)
+                                              or not APPROVAL_ID_RE.match(data["approval_id"])):
+                    self._audit("invalid_approval_id", 400, method, target,
+                                tenant=tenant, actor=actor, peer=peer)
+                    return 400, {"error": "approval_id must be a server-issued "
+                                          "approval handle"}, "application/json"
                 q = Query(**data["query"]) if data.get("query") else None
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=tenant, actor=actor,
                                      idempotency_key=body_key or header_key,
-                                     timeout=data.get("timeout"), actor_id=actor)
+                                     timeout=data.get("timeout"), actor_id=actor,
+                                     approval_id=data.get("approval_id"))
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
