@@ -137,7 +137,7 @@ def pinned_http_post(url: str, body: bytes, headers: dict[str, str], pinned: lis
             try:
                 conn.close()
             except Exception:
-                pass
+                pass  # close is best-effort; the send outcome above stands
     raise ConnectionError(f"pinned webhook connect failed: {last_err}")
 
 

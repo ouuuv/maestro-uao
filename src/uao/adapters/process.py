@@ -131,12 +131,12 @@ async def _communicate_capped(proc: asyncio.subprocess.Process, payload: bytes,
             proc.stdin.write(payload)  # type: ignore[union-attr]
             await proc.stdin.drain()  # type: ignore[union-attr]
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            pass  # child exited before reading stdin; output cap decides
         finally:
             try:
                 proc.stdin.close()  # type: ignore[union-attr]
             except Exception:
-                pass
+                pass  # stdin already closed/broken; readers drain to EOF
 
     async def read_out() -> bytes:
         nonlocal over
@@ -185,7 +185,7 @@ async def _communicate_capped(proc: asyncio.subprocess.Process, payload: bytes,
                 try:
                     transport.resume_reading()
                 except Exception:
-                    pass
+                    pass  # transport already gone; the cap error stands
         raise
     await proc.wait()
     if over:

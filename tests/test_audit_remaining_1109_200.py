@@ -540,3 +540,24 @@ def test_h008_same_person_under_other_name_already_decided(cluster, tenant_admin
     with pytest.raises(HTTPError) as e:
         owner.post(f"/v1/approvals/{aid}/decide", {"decision": "approve"})
     assert e.value.status == 409
+
+
+def test_audit_chain_material_is_redacted_in_every_field(tmp_path):
+    """CodeQL py/weak-sensitive-data-hashing on #63: the audit chain hash is
+    integrity over the stored record, not password storage -- so no field of
+    that record may carry a secret into storage or into the hash material.
+    detail was redacted; actor/action/tenant/target were not."""
+    from uao.distributed import audit
+    from uao.distributed.db import Database
+    from uao.distributed.migrations import migrate
+    db = Database(fresh_database(None, str(tmp_path)))
+    migrate(db, partitions=1)
+    secret = "hunter2-very-secret"
+    audit.record(db, actor=f"password={secret}", action="token.create",
+                 tenant_id="acme", target=f"uaot_{'A' * 32}",
+                 detail={"password": secret, "principal": "fatima.owner"})
+    row = db.query_one("SELECT actor, action, tenant_id, target, detail FROM audit")
+    assert secret not in json.dumps(row)
+    assert "uaot_" not in row["target"]
+    assert row["action"] == "token.create" and row["tenant_id"] == "acme"
+    assert audit.verify(db)["ok"]
