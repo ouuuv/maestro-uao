@@ -153,18 +153,49 @@ V3_INDEXES = (
 )
 
 
+def _add_columns(db: Database, c, table: str, columns) -> None:
+    if db.dialect == "postgresql":
+        for col in columns:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} TEXT")
+    else:
+        have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").all()}
+        for col in columns:
+            if col not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+
+
 def _apply_v3(db: Database, c) -> None:
     """Idempotent V3 DDL inside the caller's transaction (see V3_COLUMNS note above)."""
-    if db.dialect == "postgresql":
-        for col in V3_COLUMNS:
-            c.execute(f"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS {col} TEXT")
-    else:
-        have = {r["name"] for r in c.execute("PRAGMA table_info(artifacts)").all()}
-        for col in V3_COLUMNS:
-            if col not in have:
-                c.execute(f"ALTER TABLE artifacts ADD COLUMN {col} TEXT")
+    _add_columns(db, c, "artifacts", V3_COLUMNS)
     for stmt in V3_INDEXES:
         c.execute(stmt)
+
+
+# V4 (A1109 H-005/H-008/H-007): person registry outside tenant-admin control,
+# person binding on tokens/approvals, single-use proof nonces.  Additive only:
+# legacy tokens keep person_id NULL and lose safety roles at authentication.
+V4_TABLES = """
+CREATE TABLE IF NOT EXISTS persons (
+  tenant_id TEXT NOT NULL, person_id TEXT NOT NULL, principal TEXT NOT NULL,
+  public_key TEXT NOT NULL, fingerprint TEXT NOT NULL, enrolled_by TEXT,
+  created_at {TS}, disabled INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(tenant_id, person_id));
+CREATE UNIQUE INDEX IF NOT EXISTS ux_persons_principal ON persons(tenant_id, principal);
+CREATE TABLE IF NOT EXISTS proof_nonces (
+  tenant_id TEXT NOT NULL, person_id TEXT NOT NULL, nonce TEXT NOT NULL,
+  used_at {TS}, PRIMARY KEY(tenant_id, person_id, nonce));
+"""
+V4_COLUMNS = {"api_tokens": ("person_id", "kind", "created_by"),
+              "approvals": ("requested_by_person_id",),
+              "workflows": ("created_by_person_id",)}
+
+
+def _apply_v4(db: Database, c) -> None:
+    for stmt in V4_TABLES.format(**_TYPES[db.dialect]).split(";"):
+        if stmt.strip():
+            c.execute(stmt)
+    for table, columns in V4_COLUMNS.items():
+        _add_columns(db, c, table, columns)
 
 
 MIGRATIONS: list[tuple[int, str, object]] = [
@@ -172,6 +203,7 @@ MIGRATIONS: list[tuple[int, str, object]] = [
     (2, "enterprise, human tasks, planning, task policies", lambda d: V2.format(**_TYPES[d])),
     # V3 DDL is dialect-checked and transactional (_apply_v3); the script slot is unused for it.
     (3, "artifact provenance (UAO-X04-001)", None),
+    (4, "person registry + token person binding (A1109 H-005/H-008)", None),
 ]
 
 
@@ -190,14 +222,14 @@ def migrate(db: Database, *, partitions: int = 16) -> list[int]:
         for version, name, sql in MIGRATIONS:
             if version in done:
                 continue
-            if version == 3:
+            if version in (3, 4):
                 # DDL + version row in one transaction (atomic registration), with per-dialect column
                 # checks so a legacy partial application (DDL done, version row missing) also converges.
                 # SQLite: BEGIN IMMEDIATE serializes concurrent migrators; PostgreSQL: the session
                 # advisory lock above plus transactional DDL.
                 with db.tx(lock=True) as c:
                     if c.execute("SELECT 1 FROM schema_migrations WHERE version=?", (version,)).one() is None:
-                        _apply_v3(db, c)
+                        (_apply_v3 if version == 3 else _apply_v4)(db, c)
                         c.execute("INSERT INTO schema_migrations(version, name, applied_at) VALUES (?,?,?)",
                                   (version, name, time.time()))
                         applied.append(version)

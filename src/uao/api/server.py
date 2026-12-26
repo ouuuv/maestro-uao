@@ -653,20 +653,23 @@ class APIServer:
                 st["workflows"] = sum(1 for r in o.runs() if r.tenant == tenant)
                 st["pending_approvals"] = sum(
                     1 for a in o.policy.approvals("PENDING") if a.tenant == tenant)
-                st["capabilities"] = sum(
-                    1 for r in o.registry.search(limit=max(len(o.registry), 1))
-                    if r.tenants is None or tenant in r.tenants)
+                st["capabilities"] = o.registry.count_visible(tenant)  # O(1), H-003
                 return 200, st, "application/json"
             if parts and parts[0] == "capabilities":
                 if len(parts) == 1 and method == "GET":
-                    recs = o.registry.search(kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
-                                             text=qs.get("q"), offset=0,
-                                             limit=max(len(o.registry), 1))
-                    visible = [r for r in recs if r.tenants is None or tenant in r.tenants]
-                    offset = int(qs.get("offset", 0))
-                    limit = min(int(qs.get("limit", 50)), 1000)
-                    return 200, {"items": [r.to_dict() for r in visible[offset:offset + limit]],
-                                 "total": len(visible)}, "application/json"
+                    try:
+                        offset = int(qs.get("offset", 0))
+                        limit = min(int(qs.get("limit", 50)), 1000)
+                    except ValueError:
+                        return 400, {"error": "offset/limit must be integers"}, "application/json"
+                    if offset < 0 or limit < 0 or offset > 10_000:
+                        return 400, {"error": "offset must be 0..10000, limit >= 0"}, "application/json"
+                    # Bounded scan (H-003): never materialize the whole registry.
+                    visible, total, truncated = o.registry.search_visible(
+                        tenant, kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
+                        text=qs.get("q"), offset=offset, limit=limit)
+                    return 200, {"items": [r.to_dict() for r in visible], "total": total,
+                                 "truncated": truncated}, "application/json"
                 if len(parts) == 1 and method == "POST":
                     # Lifecycle owner is the token's tenant, never a
                     # manifest/body-declared owner (A238-C-002).
@@ -757,7 +760,7 @@ class APIServer:
             if parts == ["events"]:
                 n = min(int(qs.get("n", 100)), 5000)
                 evs = []
-                for e in reversed(list(o.events)):
+                for e in o.events.iter_reverse():
                     if e.tenant != tenant:
                         continue
                     if qs.get("type") and not e.type.startswith(qs["type"]):

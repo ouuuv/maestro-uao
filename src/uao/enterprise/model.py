@@ -9,6 +9,10 @@ Typed entities are stored in the shared ``entities`` table, scoped by tenant, wi
   changed field names and a digest of the new attributes (not the values);
 * ABAC: entities with a ``site`` attribute can only be written/read by principals
   whose ``sites`` attribute includes that site;
+* Person identity fields (H-009): creating a Person, or changing its
+  ``principal``/``roles``/``site``/``manager``, requires ``entity.person.write``
+  on top of ``entity.write`` (rewriting the current value is not a change), and
+  ``principal`` is unique among Persons inside a tenant;
 * typed links (``entity_links``) between entities and to workflows.
 """
 from __future__ import annotations
@@ -77,6 +81,11 @@ SCHEMAS: dict[str, dict] = {
 
 _PY = {S: str, N: (int, float), B: bool, L: list, O: dict}
 MAX_ATTRS_BYTES = 64 * 1024
+# H-009: fields that bind a Person to an identity, assignment scope or escalation
+# chain. Creating a Person or changing one of these needs entity.person.write
+# (tenant_admin holds it via entity.*, platform_admin via *; submitter's exact
+# entity.write does not cover it -- see Principal.can's prefix rule).
+PERSON_SENSITIVE_FIELDS = ("principal", "roles", "site", "manager")
 
 
 def validate(c: Cursor, tenant: str, etype: str, attrs: Any) -> dict:
@@ -143,8 +152,22 @@ def put(svc: Any, p: Principal, etype: str, ekey: str, attrs: dict, *, expected_
         raise ApiError(409, "version_conflict", f"entity is at version {cur_row['version'] if cur_row else 0}")
     old = loads(cur_row["attrs"], {}) if cur_row else {}
     new = {**old, **attrs} if merge else dict(attrs)
+    if etype == "Person" and (cur_row is None
+                              or any(old.get(f) != new.get(f) for f in PERSON_SENSITIVE_FIELDS)):
+        # Creation, or an actual change to an identity field (removal counts;
+        # rewriting the current value, e.g. seed/merge, does not).
+        require(p, "entity.person.write", tenant)
     validate(c, tenant, etype, new)
     _site_check(p, "entity.write", tenant, new)
+    if etype == "Person" and (cur_row is None or old.get("principal") != new.get("principal")):
+        principal = new.get("principal")
+        if principal:  # an empty/absent principal never collides (validate rejects it as required)
+            for r in c.execute("SELECT ekey, attrs FROM entities WHERE tenant_id=? AND etype='Person'"
+                               " AND ekey<>? ORDER BY ekey" + svc.fu, (tenant, ekey)).all():
+                if loads(r["attrs"], {}).get("principal") == principal:
+                    raise ApiError(409, "duplicate_principal",
+                                   f"principal {principal!r} already belongs to Person/{r['ekey']}"
+                                   " in this tenant")
     changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
     if cur_row is None:
         eid = "ent_" + uuid.uuid4().hex[:16]

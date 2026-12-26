@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import identity as identity_mod
 from .controlplane import ControlPlane, bootstrap_admin
 from .db import Database
 from .http import Client
@@ -50,6 +51,46 @@ def wait_for(pred, timeout: float = 30.0, interval: float = 0.1, msg: str = "con
     raise TimeoutError(f"timed out waiting for {msg} (last={last!r})")
 
 
+class _PersonKeys:
+    """Test persons with real generated keys: safety tokens go through the
+    same enrollment + person-proof path as production (no bypass flag)."""
+
+    _key_cache: dict[tuple[str, str], tuple[str, dict, dict]] = {}
+
+    def __init__(self, admin: Client):
+        self.admin = admin
+        self._people: dict[tuple[str, str], tuple[str, dict]] = {}
+
+    def mint(self, tenant: str, roles: list[str], principal: str, attrs: dict | None) -> dict:
+        key = (tenant, principal)
+        if key not in self._people:
+            import hashlib
+            person_id = "per-" + hashlib.sha256(f"{tenant}:{principal}".encode()).hexdigest()[:16]
+            # Key material is cached per test person across clusters in this
+            # process (RSA keygen is ~1s); enrollment still happens per cluster.
+            cached = self._key_cache.get(key)
+            if cached is None:
+                public, private = identity_mod.generate_keypair()
+                self._key_cache[key] = (person_id, public, private)
+            else:
+                person_id, public, private = cached
+            stmt = {"action": "person.enroll", "tenant_id": tenant, "person_id": person_id,
+                    "principal": principal, "public_key": public}
+            proof = identity_mod.new_proof(private, stmt)
+            self.admin.post("/v1/admin/persons", {"tenant_id": tenant, "person_id": person_id,
+                                                  "principal": principal, "public_key": public,
+                                                  "proof": proof})
+            self._people[key] = (person_id, private)
+        person_id, private = self._people[key]
+        ttl_s = identity_mod.SAFETY_TOKEN_DEFAULT_TTL_S
+        stmt = {"action": "token.create", "tenant_id": tenant, "person_id": person_id,
+                "principal": principal, "roles": sorted(roles), "attrs": attrs or {}, "ttl_s": ttl_s}
+        proof = identity_mod.new_proof(private, stmt)
+        return self.admin.post("/v1/admin/tokens",
+                               {"tenant_id": tenant, "principal": principal, "roles": roles,
+                                "attrs": attrs, "person_id": person_id, "ttl_s": ttl_s, "proof": proof})
+
+
 class LocalCluster:
     """Control-plane replicas as threads in this process; workers as threads (fast tests)."""
 
@@ -63,6 +104,7 @@ class LocalCluster:
                                  relay_poster=relay_poster, extensions=[f() for f in extensions or []]).start()
                     for i in range(replicas)]
         self.admin = Client([c.url for c in self.cps], self.admin_token)
+        self._persons = _PersonKeys(self.admin)
         self.workers: list[Worker] = []
         wait_for(lambda: sum(len(c.svc.leases.held) for c in self.cps) == self.cfg.partitions, 15, msg="partitions")
 
@@ -71,8 +113,11 @@ class LocalCluster:
         return [c.url for c in self.cps]
 
     def token(self, tenant: str, roles: list[str], principal: str = "user", attrs: dict | None = None) -> Client:
-        r = self.admin.post("/v1/admin/tokens", {"tenant_id": tenant, "principal": principal, "roles": roles,
-                                                 "attrs": attrs})
+        if set(roles) & identity_mod.SAFETY_ROLES:
+            r = self._persons.mint(tenant, roles, principal, attrs)
+        else:
+            r = self.admin.post("/v1/admin/tokens", {"tenant_id": tenant, "principal": principal, "roles": roles,
+                                                     "attrs": attrs})
         return Client(self.urls, r["token"])
 
     def enrollment(self, tenant: str, pool: str = "default", labels: dict | None = None, trust: str = "standard",
@@ -172,7 +217,12 @@ class ProcCluster:
 
     def client(self, tenant: str, roles: list[str], principal: str = "user") -> Client:
         assert self.admin is not None
-        r = self.admin.post("/v1/admin/tokens", {"tenant_id": tenant, "principal": principal, "roles": roles})
+        if set(roles) & identity_mod.SAFETY_ROLES:
+            if not hasattr(self, "_persons"):
+                self._persons = _PersonKeys(self.admin)
+            r = self._persons.mint(tenant, roles, principal, None)
+        else:
+            r = self.admin.post("/v1/admin/tokens", {"tenant_id": tenant, "principal": principal, "roles": roles})
         return Client(list(self.urls.values()), r["token"], retries=4)
 
     def close(self) -> None:

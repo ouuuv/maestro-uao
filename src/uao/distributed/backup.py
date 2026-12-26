@@ -25,7 +25,7 @@ from .migrations import current_version, migrate
 TABLES = ["tenants", "api_tokens", "enrollment_tokens", "nodes", "cp_members", "cp_partitions", "cp_decisions",
           "workflows", "tasks", "attempts", "effects", "outbox", "deliveries", "inbox", "dead_letters",
           "subscriptions", "audit", "audit_head", "approvals", "spans", "checkpoints", "knowledge", "artifacts",
-          "entities", "usage", "task_policies", "human_tasks", "entity_links", "plans"]
+          "entities", "usage", "persons", "proof_nonces", "task_policies", "human_tasks", "entity_links", "plans"]
 SERIAL = {"cp_decisions": "id", "attempts": "id", "outbox": "id", "dead_letters": "id", "audit": "seq",
           "checkpoints": "id"}
 
