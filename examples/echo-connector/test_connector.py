@@ -24,7 +24,7 @@ def test_manifest_parses_and_probes_pass():
     manifest = parse_manifest(json.loads((HERE / "manifest.json").read_text()))
     conn = ExampleEchoConnector(manifest)
     assert asyncio.run(conn.validate_config()) == []
-    assert asyncio.run(conn.health())["status"] == "ok"
+    assert asyncio.run(conn.health())["status"] == "unknown"  # no healthcheck implemented
     discovered = asyncio.run(conn.discover())
     assert discovered["capability_id"] == manifest.capability_id
     assert discovered["operations"] == list(manifest.operations)

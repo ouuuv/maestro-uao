@@ -26,6 +26,20 @@ class Result:
     needs_approval: bool = False
 
 
+#: Optional contract methods with a base-class default. The default is a
+#: declared absence, never a fabricated success: ``health`` reports
+#: ``"unknown"`` (no healthcheck ran), ``cancel`` returns ``False`` (nothing
+#: was cancelled), ``get_status`` reports ``"unknown"``, ``validate_config``
+#: reports no problems *found by a check that does not exist*, ``stream``
+#: yields the single ``invoke`` result, ``discover`` echoes the manifest,
+#: and ``close`` releases nothing. Which of these a connector actually
+#: implements is visible via :meth:`Connector.declared_features` and named
+#: in every ``contract_test`` report (``inherited_defaults``), so a
+#: connector that implements only ``invoke`` no longer looks complete.
+OPTIONAL_METHODS = ("discover", "validate_config", "health", "stream",
+                    "cancel", "get_status", "close")
+
+
 class Connector(abc.ABC):
     #: protocol identifiers this connector class serves (see ``PROTOCOLS``)
     protocols: tuple[str, ...] = ()
@@ -37,31 +51,55 @@ class Connector(abc.ABC):
         self.secrets = secrets or SecretResolver()
         self.usage = Usage()
 
+    @classmethod
+    def declared_features(cls) -> dict[str, str]:
+        """``{method: "implemented" | "default"}`` for the whole contract.
+
+        "implemented" means the class (or an intermediate base other than
+        :class:`Connector` itself) overrides the method; "default" means
+        the base-class absence semantics above apply. This is a statement
+        about the class, not a probe result: an override can still be
+        wrong, which is what ``contract_test`` probes are for.
+        """
+        out = {"invoke": "implemented" if cls.invoke is not Connector.invoke else "default"}
+        for name in OPTIONAL_METHODS:
+            out[name] = ("implemented" if getattr(cls, name) is not getattr(Connector, name)
+                         else "default")
+        return out
+
     async def discover(self) -> dict[str, Any]:
+        """Default: echo the manifest identity (no live discovery ran)."""
         m = self.manifest
         return {"capability_id": m.capability_id, "version": m.version, "kind": m.kind.value,
                 "operations": list(m.operations)}
 
     async def validate_config(self) -> list[str]:
+        """Default: no config check exists, so no problems are reported."""
         return []
 
     async def health(self) -> dict[str, Any]:
-        return {"status": "ok"}
+        """Default: ``"unknown"`` -- no healthcheck ran, so not ``"ok"``."""
+        return {"status": "unknown", "detail": "no healthcheck implemented"}
 
     @abc.abstractmethod
     async def invoke(self, operation: str, input: Any, ctx: InvocationContext) -> Any | Result:
         ...
 
     async def stream(self, operation: str, input: Any, ctx: InvocationContext) -> AsyncIterator[Any]:
+        """Default: one chunk, the ``invoke`` result (not incremental)."""
         yield await self.invoke(operation, input, ctx)
 
     async def cancel(self, execution_id: str) -> bool:
+        """Default: ``False`` -- nothing was cancelled. ``True`` may only be
+        returned when the named execution was actually cancelled."""
         return False
 
     async def get_status(self, execution_id: str) -> dict[str, Any]:
+        """Default: ``"unknown"`` -- the connector tracks no executions."""
         return {"execution_id": execution_id, "status": "unknown"}
 
     async def close(self) -> None:
+        """Default: nothing to release."""
         return None
 
     def get_usage(self) -> Usage:

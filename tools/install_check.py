@@ -39,6 +39,21 @@ def script(parts: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
+def package_env(src: str, home: str, port: str) -> dict:
+    """Environment for the install-test script.
+
+    ``src`` is what step 2 pip-installs: the repository tree by default,
+    or a built wheel/sdist path with ``--package`` -- the same verbatim
+    smoke, proving the package itself rather than the source tree.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UAO_")}
+    env.update(UAO_HOME=home, UAO_SRC=src, UAO_PORT=str(port),
+               HOME=os.path.dirname(home) or home,
+               PIP_DISABLE_PIP_VERSION_CHECK="1",
+               PATH=os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", ""))
+    return env
+
+
 def commit() -> str:
     try:
         return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -54,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", default="8700", help="UAO_PORT for the control plane")
     ap.add_argument("--report", help="write the transcript and environment here")
     ap.add_argument("--print-script", action="store_true", help="print the generated script and exit")
+    ap.add_argument("--package", help="install this built wheel/sdist instead of the source tree")
     a = ap.parse_args(argv)
 
     parts = blocks(Path(a.doc).read_text(encoding="utf-8"))
@@ -66,10 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     with tempfile.TemporaryDirectory(prefix="uao-install-") as tmp:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("UAO_")}
-        env.update(UAO_HOME=os.path.join(tmp, "home"), UAO_SRC=str(ROOT), UAO_PORT=str(a.port),
-                   HOME=tmp, PIP_DISABLE_PIP_VERSION_CHECK="1",
-                   PATH=os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", ""))
+        env = package_env(a.package or str(ROOT), os.path.join(tmp, "home"), a.port)
+        env["HOME"] = tmp
         t0 = time.time()
         try:
             p = subprocess.run(["bash", "-c", sh], cwd=tmp, env=env, capture_output=True, text=True,
