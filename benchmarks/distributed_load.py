@@ -245,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
             step = Step(rate, a.duration)
             killed: dict = {}
 
-            def kill_one() -> None:
+            def kill_one(killed: dict = killed) -> None:
                 killed["at"] = time.time()
                 pc.kill("w-0")
 

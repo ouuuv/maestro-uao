@@ -123,7 +123,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                         # them would break strict-JSON persistence (db.dumps allow_nan=False).
                         body = json.loads(raw, parse_constant=_reject_constant)
                     except ValueError:
-                        raise HTTPError(400, "invalid_json")
+                        raise HTTPError(400, "invalid_json") from None
                 m = router.match(method, u.path)
                 if m is None:
                     raise HTTPError(404, "not_found")
@@ -132,7 +132,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 try:
                     peer = self.connection.getpeercert() if isinstance(self.connection, ssl.SSLSocket) else None
                 except Exception:
-                    peer = None
+                    peer = None  # no peer certificate = unauthenticated peer (fail closed)
                 req = Request(method, u.path, parse_qs(u.query), {k.lower(): v for k, v in self.headers.items()},
                               body, params, peer)
                 req.content_type = ctype
@@ -235,7 +235,7 @@ class Client:
                         last = HTTPError(e.code, payload.get("error", "unavailable"), payload.get("message", ""))
                         self._i += 1
                         continue
-                    raise HTTPError(e.code, payload.get("error", "error"), payload.get("message", ""))
+                    raise HTTPError(e.code, payload.get("error", "error"), payload.get("message", "")) from None
                 except (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError, OSError) as e:
                     last = e
                     self._i += 1

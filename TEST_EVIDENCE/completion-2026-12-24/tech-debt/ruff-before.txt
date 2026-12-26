@@ -1,0 +1,35 @@
+benchmarks/distributed_load.py:249:17: B023 Function definition does not bind loop variable `killed`
+benchmarks/distributed_soak.py:50:48: B905 `zip()` without an explicit `strict=` parameter
+benchmarks/distributed_soak.py:139:9: B007 Loop control variable `n` not used within loop body
+examples/echo-connector/test_connector.py:10:8: F401 [*] `pytest` imported but unused
+src/uao/adapters/http.py:68:9: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/http.py:314:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/human.py:78:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/mcp.py:114:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/process.py:79:17: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/process.py:85:17: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/adapters/process.py:98:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/artifacts.py:147:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/backup.py:59:44: B905 `zip()` without an explicit `strict=` parameter
+src/uao/distributed/db.py:76:21: B905 `zip()` without an explicit `strict=` parameter
+src/uao/distributed/db.py:80:22: B905 `zip()` without an explicit `strict=` parameter
+src/uao/distributed/handlers.py:198:17: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/handlers.py:314:9: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/handlers.py:316:9: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/handlers.py:370:9: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/http.py:126:25: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/http.py:238:21: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/distributed/service.py:370:21: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/importer/__init__.py:114:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/ot/gateway.py:206:13: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/ot/gateway.py:305:17: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+src/uao/ot/gateway.py:321:21: B904 Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling
+tests/distributed/test_artifacts.py:81:17: B007 Loop control variable `path` not used within loop body
+tests/distributed/test_artifacts.py:382:38: B023 Function definition does not bind loop variable `calls`
+tests/distributed/test_db.py:31:10: B017 Do not assert blind exception: `Exception`
+tests/distributed/test_db.py:34:10: B017 Do not assert blind exception: `Exception`
+tests/distributed/test_multiprocess.py:60:55: B905 `zip()` without an explicit `strict=` parameter
+tests/security/test_security.py:103:58: B023 Function definition does not bind loop variable `inp`
+tests/test_core.py:119:9: B007 Loop control variable `i` not used within loop body
+Found 33 errors.
+[*] 1 fixable with `--fix` (7 unsafe fixes available with `--fix --unsafe-fixes`).

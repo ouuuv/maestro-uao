@@ -144,7 +144,7 @@ class ArtifactStore:
             with open(p, "rb") as f:
                 data = f.read()
         except FileNotFoundError:
-            raise ArtifactError(409, "artifact_unavailable", "artifact content is not present in this store")
+            raise ArtifactError(409, "artifact_unavailable", "artifact content is not present in this store") from None
         if hashlib.sha256(data).hexdigest() != sha:
             raise ArtifactError(500, "artifact_integrity_failed", "stored artifact failed integrity verification")
         return data

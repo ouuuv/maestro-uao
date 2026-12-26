@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import enum
 import fnmatch
+import logging
 import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .types import RISK_ORDER, RiskClass, new_id
+
+log = logging.getLogger("uao.policy")
 
 
 class Layer(enum.IntEnum):
@@ -160,8 +163,11 @@ class PolicyEngine:
         for rule in sorted(self._rules, key=lambda r: r.layer):
             try:
                 hit = rule.when(req)
-            except Exception:
-                hit = rule.effect is Effect.DENY  # fail closed on broken deny rules
+            except Exception as e:
+                # fail closed on broken deny rules; a broken rule is observable, type only
+                log.warning("policy rule %s raised (%s); treated as %s", rule.name,
+                            type(e).__name__, "hit" if rule.effect is Effect.DENY else "miss")
+                hit = rule.effect is Effect.DENY
             if not hit:
                 continue
             if rule.effect is Effect.DENY:

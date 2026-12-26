@@ -1,0 +1,49 @@
+src/uao/adapters/pool.py:116:    except Exception:
+src/uao/adapters/process.py:153:        except Exception:
+src/uao/api/server.py:310:        except Exception:  # auditing must never mask the rejection response
+src/uao/api/server.py:388:        except Exception:
+src/uao/core/events.py:131:            except Exception:  # a faulty subscriber must never break the log
+src/uao/core/orchestrator.py:475:            except Exception as e:  # classified by family (C-006), diagnostic kept privately
+src/uao/core/policy.py:163:            except Exception:
+src/uao/core/store.py:126:        except Exception:
+src/uao/distributed/artifacts.py:214:    except Exception as e:  # logged, not silent; type only -- exception text is not trusted
+src/uao/distributed/controlplane.py:100:        except Exception:
+src/uao/distributed/controlplane.py:137:            except Exception:  # connection lost: waiters fall back to lease_recheck_s until reconnected
+src/uao/distributed/controlplane.py:174:            except Exception:  # pragma: no cover - logged, loop continues
+src/uao/distributed/db.py:135:        except Exception as exc:
+src/uao/distributed/db.py:145:        except Exception:
+src/uao/distributed/db.py:184:        except Exception:
+src/uao/distributed/db.py:194:            except Exception:
+src/uao/distributed/db.py:203:            except Exception:
+src/uao/distributed/db.py:262:                except Exception:
+src/uao/distributed/db.py:271:                except Exception:
+src/uao/distributed/db.py:290:                except Exception:
+src/uao/distributed/db.py:318:        except Exception:
+src/uao/distributed/harness.py:106:            except Exception:
+src/uao/distributed/harness.py:185:                except Exception:
+src/uao/distributed/harness.py:216:                except Exception:
+src/uao/distributed/harness.py:255:        except Exception:
+src/uao/distributed/harness.py:261:                except Exception:
+src/uao/distributed/http.py:134:                except Exception:
+src/uao/distributed/http.py:148:            except Exception as e:  # mapped by the application
+src/uao/distributed/http.py:155:                except Exception:
+src/uao/distributed/outbox.py:106:                except Exception as exc:  # network failure
+src/uao/distributed/partitions.py:167:            except Exception:
+src/uao/distributed/secret_provider.py:293:        except Exception:  # a hostile/broken __str__ must not break (or leak through) reporting
+src/uao/distributed/secrets.py:66:    except Exception:
+src/uao/distributed/service.py:567:            except Exception:  # best effort: other replicas still re-check every lease_recheck_s
+src/uao/distributed/service.py:580:            except Exception:  # a lost wakeup only costs one tick of latency
+src/uao/distributed/service.py:585:            except Exception:  # best effort: the owner's tick is the fallback
+src/uao/distributed/worker.py:137:        except Exception:
+src/uao/distributed/worker.py:156:            except Exception:
+src/uao/distributed/worker.py:202:        except Exception:
+src/uao/distributed/worker.py:296:        except Exception as e:  # handler bug -> permanent failure, message redacted by the CP
+src/uao/distributed/worker.py:428:        except Exception:
+src/uao/distributed/worker.py:442:    except Exception:
+src/uao/ot/gateway.py:354:            except Exception as e:  # report and keep stopping the other devices
+src/uao/planning/interpreter.py:243:    except Exception as e:  # a failing model never blocks planning: rules-only result stands
+src/uao/testing.py:64:    except Exception as e:  # unclassified connector failure: fail, never crash the gate
+src/uao/testing.py:125:    except Exception as e:
+src/uao/testing.py:170:            except Exception as e:
+src/uao/testing.py:184:                except Exception as e:
+src/uao/testing.py:196:        except Exception as e:

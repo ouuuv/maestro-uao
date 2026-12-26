@@ -111,7 +111,7 @@ class MCPStdioConnector(Connector):
             return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             self._pending.pop(rid, None)
-            raise UAOError(ErrorCategory.TIMEOUT, f"MCP {method} timed out")
+            raise UAOError(ErrorCategory.TIMEOUT, f"MCP {method} timed out") from None
 
     async def list_tools(self) -> list[dict[str, Any]]:
         await self._ensure()

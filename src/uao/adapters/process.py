@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import signal
@@ -75,13 +76,13 @@ class ProcessConnector(Connector):
                     *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, cwd=wd, env=env)
             except FileNotFoundError:
-                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "executable not found", retryable=False)
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "executable not found", retryable=False) from None
             try:
                 out, err = await asyncio.wait_for(proc.communicate(payload), timeout=timeout)
             except asyncio.TimeoutError:
                 _kill(proc)
                 await proc.wait()
-                raise UAOError(ErrorCategory.TIMEOUT, f"process exceeded {timeout:.1f}s")
+                raise UAOError(ErrorCategory.TIMEOUT, f"process exceeded {timeout:.1f}s") from None
             except asyncio.CancelledError:
                 _kill(proc)
                 raise
@@ -94,7 +95,7 @@ class ProcessConnector(Connector):
         try:
             return json.loads(out.decode() or "null")
         except json.JSONDecodeError:
-            raise UAOError(ErrorCategory.OUTPUT_INVALID, "process did not emit valid JSON", retryable=False)
+            raise UAOError(ErrorCategory.OUTPUT_INVALID, "process did not emit valid JSON", retryable=False) from None
 
 
 
@@ -150,7 +151,9 @@ def _bwrap_usable(bwrap: str) -> bool:
             _BWRAP_USABLE = subprocess.run(
                 [bwrap, *_bwrap_layout(), "--clearenv", "--", true],
                 capture_output=True, timeout=10).returncode == 0
-        except Exception:
+        except Exception as e:  # probe failure = isolation unavailable; never silent
+            logging.getLogger("uao.process").warning(
+                "bwrap usability probe failed (%s); sandbox unavailable", type(e).__name__)
             _BWRAP_USABLE = False
     return _BWRAP_USABLE
 

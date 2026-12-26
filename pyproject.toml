@@ -13,7 +13,7 @@ dependencies = []  # the kernel is pure standard library
 
 [project.optional-dependencies]
 yaml = ["PyYAML>=6"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6", "coverage==7.18.0", "ruff==0.17.8"]
 postgres = ["psycopg[binary]>=3.2"]  # 3.2: Connection.notifies(timeout=) (ADR-0024)
 
 [project.scripts]
@@ -31,3 +31,25 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["distributed: multi-process distributed-system tests (slower)"]
+
+[tool.ruff]
+# Completion item 4 (2026-12-26): bug-class rules only, not style churn.
+# E9 syntax, F pyflakes, W whitespace, B bugbear. Version pinned in dev deps.
+target-version = "py311"
+src = ["src", "tests", "tools", "benchmarks", "examples"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "W", "B"]
+
+[tool.coverage.run]
+# Completion item 5 (2026-12-26): branch coverage of the kernel package.
+branch = true
+source = ["src/uao"]
+
+[tool.coverage.report]
+# Baseline measured 2026-12-26 on main d4e011d: 83.8% (line+branch, local
+# SQLite run; see TEST_EVIDENCE/completion-2026-12-24/coverage/). The floor
+# sits below the baseline so the gate catches regressions, not noise. It
+# applies to a full-suite run only; partial runs are expected to miss it.
+fail_under = 82
+show_missing = false

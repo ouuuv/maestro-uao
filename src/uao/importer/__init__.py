@@ -112,7 +112,7 @@ class Importer:
             return self._inspect(dest, rep)
         except subprocess.CalledProcessError as e:
             raise UAOError(ErrorCategory.PERMANENT_FAILURE, f"git import failed: {e.stderr[-300:]!r}",
-                           retryable=False)
+                           retryable=False) from None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

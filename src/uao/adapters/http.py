@@ -65,7 +65,7 @@ def guard_url(url: str, network: Any) -> list[str]:
         infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80),
                                    proto=socket.IPPROTO_TCP)
     except socket.gaierror:
-        raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, f"cannot resolve {host!r}")
+        raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, f"cannot resolve {host!r}") from None
     pinned: list[str] = []
     for info in infos:
         ip = _normalize_ip(info[4][0])
@@ -311,7 +311,7 @@ class OpenAIChatConnector(_HTTPBase):
             choice = resp["choices"][0]
             text = choice["message"].get("content") or ""
         except (KeyError, IndexError, TypeError):
-            raise UAOError(ErrorCategory.OUTPUT_INVALID, "unexpected model response shape", retryable=False)
+            raise UAOError(ErrorCategory.OUTPUT_INVALID, "unexpected model response shape", retryable=False) from None
         u = resp.get("usage") or {}
         pricing = self.manifest.cost or {}
         usage = Usage(tokens_in=int(u.get("prompt_tokens", 0)), tokens_out=int(u.get("completion_tokens", 0)))

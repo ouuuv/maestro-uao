@@ -24,6 +24,9 @@ pytest -q                               # unit/contract/integration/distributed 
 UAO_TEST_PG_DSN=postgresql://... pytest -q   # same suites against PostgreSQL
 python tools/roadmap.py check
 python tools/traceability.py check
+python tools/status_log.py check
+ruff check src tests tools benchmarks examples   # rules/version pinned in pyproject.toml
+PYTHONPATH=src coverage run -m pytest -q -rs && coverage report   # full suite only; floor in pyproject.toml
 ```
 
 ## Security

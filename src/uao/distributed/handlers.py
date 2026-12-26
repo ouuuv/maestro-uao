@@ -195,7 +195,7 @@ def _sink_retry(fn: Callable[[], Any]) -> Any:
             return fn()
         except sqlite3.OperationalError as e:
             if "locked" not in str(e) or i == 49:
-                raise HandlerError(f"effect target unavailable: {e}", category="transient")
+                raise HandlerError(f"effect target unavailable: {e}", category="transient") from None
             time.sleep(0.05)
     raise HandlerError("effect target unavailable", category="transient")  # unreachable: loop raises on i == 49
 
@@ -311,9 +311,9 @@ def model_chat(ctx: TaskContext) -> Any:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
         cat = "rate_limited" if e.code == 429 else ("unavailable" if e.code >= 500 else "permanent")
-        raise HandlerError(f"model provider {provider} HTTP {e.code}", category=cat)
+        raise HandlerError(f"model provider {provider} HTTP {e.code}", category=cat) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise HandlerError(f"model provider {provider} unreachable: {type(e).__name__}", category="unavailable")
+        raise HandlerError(f"model provider {provider} unreachable: {type(e).__name__}", category="unavailable") from None
     return {"provider": provider, "content": data["choices"][0]["message"]["content"]}
 
 
@@ -367,7 +367,7 @@ def sandbox(ctx: TaskContext) -> Any:
         p = subprocess.run(cmd, input=(ctx.input.get("stdin") or "").encode(), capture_output=True, timeout=timeout,
                            env={"PATH": "/usr/bin:/bin"})
     except subprocess.TimeoutExpired:
-        raise HandlerError("sandboxed process timed out", category="timeout", retryable=False)
+        raise HandlerError("sandboxed process timed out", category="timeout", retryable=False) from None
     return {"exit_code": p.returncode, "stdout": p.stdout[-65536:].decode(errors="replace"),
             "stderr": p.stderr[-8192:].decode(errors="replace"), "isolation": os.path.basename(cmd[0])}
 
