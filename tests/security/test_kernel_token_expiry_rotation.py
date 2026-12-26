@@ -182,9 +182,14 @@ def test_env_tokens_with_expiry(monkeypatch):
 
 # ---------------------------------------------------------------- hot reload
 def _write(path, text):
+    # +2 s from the post-write stat only separates writes when the
+    # filesystem clock has advanced since the previous write; two writes
+    # inside one mtime pulse get the same value, so this helper does not
+    # defeat the grain (A121-H04). The same-stamp case is covered
+    # deterministically in test_kernel_token_revocation_stamp.py.
     path.write_text(text)
     st = path.stat()
-    os.utime(path, (st.st_atime + 2, st.st_mtime + 2))  # defeat mtime grain
+    os.utime(path, (st.st_atime + 2, st.st_mtime + 2))
 
 
 async def test_tokens_file_hot_rotation_without_restart(tmp_path):
