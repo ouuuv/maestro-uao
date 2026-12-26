@@ -349,14 +349,20 @@ def list_artifacts(db: Database, p: Principal, *, workflow_id: str | None = None
     return {"artifacts": [_view(_row(r)) for r in db.query(sql, tuple(args))]}
 
 
-def collect_garbage(db: Database, store: ArtifactStore, *, grace_seconds: float,
+#: Owner decision 2026-12-26 (xuuux-voox, decision 11): unreferenced
+#: artifact blobs are retained 30 days by default before GC may collect
+#: them. An operator may still pass an explicit ``grace_seconds``.
+DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600
+
+
+def collect_garbage(db: Database, store: ArtifactStore, *,
+                    grace_seconds: float = DEFAULT_RETENTION_SECONDS,
                     tenant_id: str | None = None, dry_run: bool = False,
                     now: float | None = None) -> dict:
-    """Collect unreferenced blobs older than an operator-supplied grace period.
+    """Collect unreferenced blobs older than the retention grace period.
 
-    There is deliberately **no default retention**: how long an orphan may
-    live is an operator/owner policy, so ``grace_seconds`` is required and
-    must be >= 0. The grace period is also the in-flight protection: an
+    The default retention is 30 days (owner decision 2026-12-26);
+    ``grace_seconds`` overrides it per call and must be >= 0. The grace period is also the in-flight protection: an
     upload writes its blob before inserting metadata, so a blob younger
     than the grace period is never touched, and the delete itself runs
     under the per-tenant quota lock with a fresh reference check -- a
@@ -374,7 +380,7 @@ def collect_garbage(db: Database, store: ArtifactStore, *, grace_seconds: float,
     candidates and deletes nothing.
     """
     if grace_seconds is None or float(grace_seconds) < 0:
-        raise ValueError("grace_seconds must be >= 0 (operator-supplied retention)")
+        raise ValueError("grace_seconds must be >= 0 (retention grace period)")
     cutoff = (time.time() if now is None else float(now)) - float(grace_seconds)
     if tenant_id is not None:
         tenants = [tenant_id]

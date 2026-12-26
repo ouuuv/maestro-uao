@@ -24,3 +24,10 @@ and with `UAO_TEST_PG_DSN=...` for
   at rest (BLK-04), object storage (BLK-01), delete/expiry API.
   A store directory whose tenant the DB does not know is never guessed
   at by the all-tenants sweep; pass `tenant_id` explicitly.
+
+Update 2026-12-26 (owner decision 11, xuuux-voox): the retention duration
+is decided -- 30 days by default. `collect_garbage` now defaults
+`grace_seconds` to `DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600`; an
+explicit operator value still overrides it. The "no invented default"
+note above records the state before that decision. Encryption at rest,
+object storage and delete/expiry API remain owner decisions.

@@ -5,7 +5,7 @@ artifact blobs or explicitly refuses when they are missing; restore into an
 empty directory returns a byte-identical artifact; GC under a declared
 (operator-supplied) grace policy collects unreferenced blobs, never a
 referenced one, with tenant isolation. No retention duration is invented
-here: ``grace_seconds`` is a required operator argument. Encryption at rest
+here: ``grace_seconds`` defaults to the owner-decided 30-day retention. Encryption at rest
 (BLK-04) and object storage (BLK-01) stay owner decisions, untouched.
 """
 import hashlib
@@ -143,11 +143,14 @@ def test_gc_collects_only_old_unreferenced_blobs_per_tenant(tmp_path):
     assert os.path.exists(store.path("globex", other_sha))
 
 
-def test_gc_requires_explicit_grace_and_rejects_negative(tmp_path):
+def test_gc_default_retention_is_30_days_and_rejects_negative(tmp_path):
+    # Owner decision 2026-12-26 (decision 11): 30-day default retention.
+    from uao.distributed.artifacts import DEFAULT_RETENTION_SECONDS
+    assert DEFAULT_RETENTION_SECONDS == 30 * 24 * 3600
     db = _db(tmp_path)
     store = ArtifactStore(str(tmp_path / "store"))
-    with pytest.raises(TypeError):
-        collect_garbage(db, store)  # no invented default retention
+    rep = collect_garbage(db, store, dry_run=True)
+    assert rep["grace_seconds"] == DEFAULT_RETENTION_SECONDS
     with pytest.raises(ValueError):
         collect_garbage(db, store, grace_seconds=-1)
 
