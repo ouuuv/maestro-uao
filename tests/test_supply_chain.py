@@ -141,3 +141,21 @@ def test_license_text_detection_refuses_gpl_family_and_unknown_text(tmp_path):
     assert sc.license_of(_fake_dist(tmp_path / "a", "gplpkg", gpl)) == "UNKNOWN"
     assert sc.license_of(_fake_dist(tmp_path / "b", "oddpkg", "All rights reserved.")) == "UNKNOWN"
     assert sc.evaluate_license("oddpkg", "UNKNOWN", POLICY)[0] == "fail"
+
+
+def test_dependabot_config_has_no_duplicate_pip_entry_and_groups_codeql():
+    # Textual on purpose: PyYAML is an optional dependency, not core.
+    cfg = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    # The "/" pip entry scans recursively into tools/; a second "/tools"
+    # entry duplicated every tools update as an identical PR pair
+    # (#39-#48). Exactly one pip entry may exist.
+    assert cfg.count("package-ecosystem: pip") == 1
+    assert 'directory: "/tools"' not in cfg
+    # codeql-action init/analyze must update in one PR (#37/#38 split).
+    assert cfg.count('"github/codeql-action/*"') == 2
+    assert "applies-to: version-updates" in cfg
+    assert "applies-to: security-updates" in cfg
+    # Both codeql.yml lines pin the same SHA, or the codeql check fails.
+    codeql = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
+    pins = [ln.split("@", 1)[1].split()[0] for ln in codeql.splitlines() if "github/codeql-action/" in ln]
+    assert len(pins) == 2 and pins[0] == pins[1], pins
