@@ -89,10 +89,22 @@ def environment(backend: str, args) -> dict:
     except (OSError, StopIteration):
         pass
     return {"python": platform.python_version(), "platform": platform.platform(), "machine": platform.machine(),
-            "cpus": os.cpu_count(), "mem_gb": mem, "backend": backend, "hosts": 1,
+            "cpu_model": _cpu_model(), "cpus": os.cpu_count(), "mem_gb": mem, "backend": backend, "hosts": 1,
             "topology": f"{args.replicas} control-plane process(es) + {args.workers} worker process(es) "
                         f"x concurrency {args.concurrency}, client and DB on the same host",
             "commit": os.environ.get("GITHUB_SHA") or _git_sha()}
+
+
+def _cpu_model() -> str | None:
+    """CPU model name (lscpu / /proc/cpuinfo), so repeated ceiling runs can
+    be shown to be on the same CPU class instead of merely asserted."""
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or None
 
 
 def _git_sha() -> str | None:
