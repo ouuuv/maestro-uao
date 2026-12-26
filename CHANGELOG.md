@@ -42,8 +42,10 @@ than it is.
   invocations. Reproduce:
   `python benchmarks/scale.py --capabilities 1000000 --agents 1000000 --invocations 200000`
   (environment and honest reading in `benchmarks/RESULTS.md`).
-- Tenant-bound API tokens (`token:actor:tenant`) with tenant filtering on
-  write, read/control and execution paths, and classified, contained
+- Tenant- and scope-bound API tokens
+  (`token:actor:tenant:scope+scope`, ADR-0032) with tenant filtering on
+  write, read/control and execution paths, per-route role scopes, a
+  protocol risk floor at token registration, and classified, contained
   failures with a hash-chained event log (HMAC-SHA256 when
   `UAO_EVENT_HMAC_KEY` is set; without a key it detects naive tampering
   only).

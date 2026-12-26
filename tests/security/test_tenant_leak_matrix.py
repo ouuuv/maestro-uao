@@ -13,15 +13,15 @@ compared against ``parts`` in ``_route`` (AST), and the number of
 Adding a route (documented or not) without adding a B-probe here fails
 ``test_route_inventory_is_fully_covered``.
 
-Known residuals, deliberately not hidden by this matrix (C-002/C-003, the
-RBAC branch): any authenticated token can still register a capability and
-transition an *unrestricted* shared-catalog capability, and /health,
-/metrics (global aggregates, no tenant labels) and tenant-scoped /stats
-answer every token. Those probes assert "no A data", and the desired
-RBAC behaviour is pinned as strict-xfail below so it flips loudly when
-the RBAC branch lands. A tenant-*restricted* capability, however, is
-hidden from B on every path including lifecycle state (404 + audit event
-visible to A).
+Role scopes (C-003, ADR-0032): B's token carries only ``read+invoke``,
+so registration and /stats//metrics answer B 403 with a scope-denied
+audit event on B's own record, and the flipped test below pins that a
+token without ``capability:write`` cannot register. A tenant-*restricted*
+capability is hidden from B on every path including lifecycle state
+(404 + audit event visible to A), hiding before scope. Declared
+residuals: the anonymous loopback principal carries every scope
+(ق-2(ب)), and /metrics aggregates stay global for ``stats:read``
+holders.
 """
 import ast
 import asyncio
@@ -31,12 +31,13 @@ import re
 import urllib.error
 import urllib.request
 
-import pytest
 
 from uao import Orchestrator, quick_manifest
 from uao.api import APIServer
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-a2:carol:tenant-a", "tok-b:bob:tenant-b"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read",
+          "tok-a2:carol:tenant-a:read+approval:decide",
+          "tok-b:bob:tenant-b:read+invoke"]
 SERVER_PY = pathlib.Path(__file__).resolve().parents[2] / "src" / "uao" / "api" / "server.py"
 
 #: Every route the matrix probes with tenant B's token. The inventory test
@@ -139,11 +140,9 @@ async def test_tenant_b_leaks_nothing_on_any_route():
         code, body = await call("GET", "/health", route=("GET", "/health"), forbid=markers)
         assert code == 200 and json.loads(body) == {"status": "ok"}
         code, body = await call("GET", "/stats", route=("GET", "/stats"), forbid=markers)
-        st = json.loads(body)
-        assert code == 200 and st["workflows"] == 0 and st["pending_approvals"] == 0
-        assert st["capabilities"] == 2  # upper + deploy; a-only/a-reg hidden
+        assert code == 403  # B has no stats:read scope (C-003)
         code, body = await call("GET", "/metrics", route=("GET", "/metrics"), forbid=markers)
-        assert code == 200  # global aggregates, no tenant labels (documented)
+        assert code == 403  # global aggregates still need stats:read
         code, body = await call("GET", "/capabilities?limit=100",
                                 route=("GET", "/capabilities"), forbid=markers)
         assert {c["capability_id"] for c in json.loads(body)["items"]} == {"upper", "deploy"}
@@ -159,7 +158,9 @@ async def test_tenant_b_leaks_nothing_on_any_route():
         code, body = await call("GET", "/approvals", route=("GET", "/approvals"), forbid=markers)
         assert json.loads(body)["items"] == []
         code, body = await call("GET", "/events?n=500", route=("GET", "/events"), forbid=markers)
-        assert json.loads(body)["items"] == []
+        b_events = json.loads(body)["items"]
+        assert b_events and all(e["tenant"] == "tenant-b" for e in b_events)
+        assert {e["type"] for e in b_events} == {"security.scope_denied"}
         code, body = await call("GET", f"/events?workflow={wid}", forbid=markers)
         assert json.loads(body)["items"] == []
 
@@ -185,7 +186,9 @@ async def test_tenant_b_leaks_nothing_on_any_route():
         assert len(denied) == 1 and denied[0]["actor"] == "bob"
         assert denied[0]["data"]["attempted_by_tenant"] == "tenant-b"
         code, body = await call("GET", "/events?n=500", forbid=markers)
-        assert json.loads(body)["items"] == []
+        # Only B's own scope-denied events; the hidden-capability denial
+        # above is audited to A only and never appears here.
+        assert all(e["tenant"] == "tenant-b" for e in json.loads(body)["items"])
 
         # ---- B execution paths: restricted capability never runs for B
         for payload in ({"capability": "a-only", "input": "x"},
@@ -215,12 +218,12 @@ async def test_tenant_b_leaks_nothing_on_any_route():
         code, body = await call("POST", "/invoke", {"capability": "upper", "input": "hi"})
         assert json.loads(body)["output"] == "HI"
 
-        # ---- B write path residual (C-003): registration is not scoped yet,
-        # but the response must still carry no A data.
+        # ---- B write path (C-003): read+invoke cannot register.
         b_man = quick_manifest("b-reg").to_dict()
         code, body = await call("POST", "/capabilities", {"manifest": b_man},
                                 route=("POST", "/capabilities"), forbid=markers)
-        assert code == 201
+        assert code == 403
+        assert "b-reg@1.0.0" not in {r.key for r in orch.registry.search(limit=100)}
 
         assert probed == COVERED_ROUTES, (
             f"routes not probed by B: {sorted(COVERED_ROUTES - probed)}")
@@ -249,16 +252,21 @@ async def test_tenant_b_leaks_nothing_on_any_route():
         await orch.close()
 
 
-@pytest.mark.xfail(strict=True,
-                   reason="C-003: no capability:write scope yet (RBAC branch, "
-                          "overlaps C-002 ownership) -- flips when RBAC lands")
 async def test_b_token_without_write_scope_cannot_register():
+    # Flipped from strict-xfail when C-003 landed (ADR-0032): B carries
+    # read+invoke only, so registration is 403, nothing is registered,
+    # and the denial is audited on B's own /events.
     orch, srv, base = await _serve()
     try:
         man = quick_manifest("b-reg").to_dict()
         code, _ = await asyncio.to_thread(
             _call, base, "POST", "/capabilities", {"manifest": man}, "tok-b")
         assert code == 403
+        assert "b-reg@1.0.0" not in {r.key for r in orch.registry.search(limit=100)}
+        code, body = await asyncio.to_thread(
+            _call, base, "GET", "/events?type=security.scope_denied", None, "tok-b")
+        denied = json.loads(body)["items"]
+        assert denied and denied[-1]["data"]["required_scope"] == "capability:write"
     finally:
         await srv.stop()
         await orch.close()

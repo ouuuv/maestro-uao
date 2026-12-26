@@ -36,6 +36,7 @@ from .observability import Metrics
 from .plan import Plan, TaskSpec, evaluate_when, resolve
 from .policy import Effect, PolicyEngine, PolicyRequest
 from .registry import CapabilityRecord, CapabilityRegistry, Query
+from .scopes import APPROVAL_DECIDE, INVOKE, require_scope
 from .resilience import Bulkhead, CircuitBreaker, RetryPolicy, TokenBucket
 from .schema import validate
 from .state_machine import check_task_transition
@@ -256,7 +257,8 @@ class Orchestrator:
                      output_schema: dict[str, Any] | bool | None = None, fallback: bool = True,
                      trace_id: str | None = None, context: dict[str, Any] | None = None,
                      approval_id: str | None = None,
-                     _scope_suffix: str | None = None) -> Envelope:
+                     _scope_suffix: str | None = None,
+                     scopes: frozenset[str] | None = None) -> Envelope:
         """Invoke one capability (explicit id or selected by ``query``) and return an Envelope.
 
         A high-risk call returns ``NEEDS_APPROVAL`` carrying the
@@ -279,6 +281,16 @@ class Orchestrator:
         (``idempotency_conflict``, HTTP 409).
         """
         _require_finite_positive("timeout", timeout)
+        if scopes is not None:
+            try:
+                require_scope(scopes, INVOKE)
+            except UAOError:
+                self.events.emit(
+                    "security.scope_denied", "uao.orchestrator", capability or "?",
+                    tenant=tenant, actor=actor,
+                    data={"action": "invoke", "required_scope": INVOKE,
+                          "operation": operation})
+                raise
         if approval_id is not None and (not isinstance(approval_id, str)
                                         or not APPROVAL_ID_RE.match(approval_id)):
             raise UAOError(ErrorCategory.INVALID_INPUT,
@@ -619,9 +631,21 @@ class Orchestrator:
         return self._diagnostics.get(ref)
 
     # ================================================================ approvals
-    def approve(self, approval_id: str, approver: str, grant: bool = True, ttl: float | None = 3600) -> None:
+    def approve(self, approval_id: str, approver: str, grant: bool = True, ttl: float | None = 3600,
+                scopes: frozenset[str] | None = None) -> None:
         _require_finite_positive("ttl", ttl)
-        a = self.policy.decide_approval(approval_id, approver, grant, ttl)
+        pending = self.policy.get_approval(approval_id)  # KeyError if missing
+        try:
+            a = self.policy.decide_approval(approval_id, approver, grant, ttl, scopes=scopes)
+        except UAOError as e:
+            if e.code == "scope_denied":
+                self.events.emit(
+                    "security.scope_denied", "uao.policy", pending.capability_key,
+                    tenant=pending.tenant, actor=approver,
+                    data={"action": "approval_decide",
+                          "required_scope": APPROVAL_DECIDE,
+                          "approval_id": approval_id})
+            raise
         self.events.emit("approval.decided", "uao.policy", a.capability_key, tenant=a.tenant,
                          task_id=_scope_task_component(a.scope_task), actor=approver,
                          data={"approval_id": a.id, "status": a.status})
@@ -639,8 +663,18 @@ class Orchestrator:
     # ================================================================ workflow engine
     async def submit(self, plan: Plan | dict[str, Any], *, inputs: dict[str, Any] | None = None,
                      tenant: str = "default", actor: str = "user", deadline: float | None = None,
-                     workflow_id: str | None = None) -> WorkflowRun:
+                     workflow_id: str | None = None,
+                     scopes: frozenset[str] | None = None) -> WorkflowRun:
         _require_finite_positive("deadline", deadline)
+        if scopes is not None:
+            try:
+                require_scope(scopes, INVOKE)
+            except UAOError:
+                self.events.emit(
+                    "security.scope_denied", "uao.orchestrator", workflow_id or "-",
+                    tenant=tenant, actor=actor,
+                    data={"action": "workflow_submit", "required_scope": INVOKE})
+                raise
         p = plan if isinstance(plan, Plan) else Plan.from_dict(plan, max_tasks=self.config.max_plan_tasks)
         wid = workflow_id or new_id("wf_")
         existing = self._runs.get(wid)

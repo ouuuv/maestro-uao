@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .scopes import APPROVAL_DECIDE, require_scope
 from .types import RISK_ORDER, RiskClass, new_id
 
 
@@ -307,7 +308,12 @@ class PolicyEngine:
         return a
 
     def decide_approval(self, approval_id: str, approver: str, grant: bool,
-                        ttl: float | None = 3600) -> Approval:
+                        ttl: float | None = 3600,
+                        scopes: frozenset[str] | None = None) -> Approval:
+        # approval:decide is a granted role, not merely a different name
+        # (C-003); scopes=None is the trusted host path. Requester/
+        # approver separation by actor name still applies below.
+        require_scope(scopes, APPROVAL_DECIDE)
         a = self._approvals[approval_id]
         if a.status != "PENDING":
             raise ValueError(f"approval {approval_id} already {a.status}")

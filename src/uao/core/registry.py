@@ -53,6 +53,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from .events import EventLog
 from .manifest import Manifest, parse_manifest
+from .scopes import CAPABILITY_ACTIVATE, CAPABILITY_WRITE, require_scope
 from .state_machine import ACTIVATION_PATH, check_capability_transition
 from .types import (RISK_ORDER, CapabilityKind, ErrorCategory, LifecycleState, RiskClass,
                     UAOError)
@@ -258,6 +259,19 @@ EXEC_PROTOCOLS = PROCESS_PROTOCOLS + ("mcp-stdio", "mcp")
 GATED_PROTOCOLS = EXEC_PROTOCOLS + ("http-json", "rest", "openapi",
                                     "openai-chat", "model-openai", "a2a", "a2a-jsonrpc")
 
+#: Minimum declared risk_class by protocol family (C-003, ADR-0032): a
+#: capability that executes code may not declare itself below ``high``
+#: (so invocation approval cannot be evaded by self-declaration), and a
+#: gated network protocol may not declare below ``medium``.
+RISK_FLOORS = {**{p: RiskClass.HIGH for p in EXEC_PROTOCOLS},
+               **{p: RiskClass.MEDIUM for p in GATED_PROTOCOLS
+                  if p not in EXEC_PROTOCOLS}}
+
+
+def risk_floor(protocol: str) -> RiskClass | None:
+    """Declared-risk floor for a protocol, or None when ungated."""
+    return RISK_FLOORS.get(protocol)
+
 
 def _file_sha256(path: str) -> str | None:
     try:
@@ -384,7 +398,8 @@ class CapabilityRegistry:
 
     def register(self, manifest: Manifest | dict[str, Any], *, factory: Callable[..., Any] | None = None,
                  activate: bool = False, actor: str = "system", emit: bool = True,
-                 owner_tenant: str = DEFAULT_OWNER_TENANT) -> CapabilityRecord:
+                 owner_tenant: str = DEFAULT_OWNER_TENANT,
+                 scopes: frozenset[str] | None = None) -> CapabilityRecord:
         """Register a capability. It starts ``DISCOVERED`` unless ``activate`` is set.
 
         ``owner_tenant`` is the authoritative lifecycle owner, bound from
@@ -403,6 +418,44 @@ class CapabilityRegistry:
             raise UAOError(ErrorCategory.INVALID_INPUT, "owner_tenant must be a non-empty string",
                            code="invalid_owner_tenant", retryable=False)
         m = manifest if isinstance(manifest, Manifest) else parse_manifest(manifest)
+        if scopes is not None:
+            # Untrusted (token) registration: capability:write is required
+            # and the declared risk_class must meet the protocol floor, so
+            # an execution capability cannot declare itself "low" and
+            # evade invocation approval (C-003). scopes=None is the
+            # documented trusted host path and is exempt, like tenant=None.
+            required = (CAPABILITY_ACTIVATE if activate
+                        and CAPABILITY_WRITE in scopes else CAPABILITY_WRITE)
+            try:
+                require_scope(scopes, CAPABILITY_WRITE)
+                if activate:
+                    require_scope(scopes, CAPABILITY_ACTIVATE)
+            except UAOError:
+                self.events.emit(
+                    "capability.registration_denied", "uao.registry", m.key,
+                    actor=actor, tenant=owner_tenant,
+                    data={"action": "register", "reason": "scope_denied",
+                          "required_scope": required,
+                          "attempted_by_tenant": owner_tenant})
+                raise
+            floor = risk_floor(m.protocol)
+            if m.risk_class is RiskClass.UNASSESSED or (
+                    floor is not None and RISK_ORDER[m.risk_class] < RISK_ORDER[floor]):
+                self.events.emit(
+                    "capability.registration_denied", "uao.registry", m.key,
+                    actor=actor, tenant=owner_tenant,
+                    data={"action": "register", "reason": "risk_below_floor",
+                          "protocol": m.protocol,
+                          "declared_risk_class": m.risk_class.value,
+                          "risk_floor": floor.value if floor else None,
+                          "attempted_by_tenant": owner_tenant})
+                raise UAOError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"risk_class {m.risk_class.value!r} is below the floor for "
+                    f"protocol {m.protocol!r}"
+                    + (f" (minimum {floor.value!r})" if floor else
+                       " (unassessed risk is not registrable)"),
+                    code="risk_below_floor", retryable=False)
         denied: CapabilityRecord | None = None
         with self._lock:
             cur = self._by_id.get(m.capability_id)
@@ -454,7 +507,7 @@ class CapabilityRegistry:
         if activate:
             for st in ACTIVATION_PATH:
                 self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit,
-                                trusted=True)
+                                trusted=True, scopes=scopes)
         return rec
 
     def register_many(self, manifests: Iterable[Manifest], *, activate: bool = False,
@@ -490,7 +543,8 @@ class CapabilityRegistry:
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
                    expected_revision: int | None = None, emit: bool = True,
                    evidence_ref: str | None = None, approval_ref: str | None = None,
-                   trusted: bool = False, tenant: str | None = None) -> CapabilityRecord:
+                   trusted: bool = False, tenant: str | None = None,
+                   scopes: frozenset[str] | None = None) -> CapabilityRecord:
         """Move a capability through its lifecycle.
 
         Ownership is checked before revision/validity so a non-owner
@@ -508,6 +562,29 @@ class CapabilityRegistry:
         """
         self._check_owner(self.get(key), tenant, actor=actor, action="state_change",
                           data={"to": to.value, "reason": reason[:200]})
+        if scopes is not None:
+            # Ownership/hiding was checked first, so a hidden capability
+            # answered 404 above and this refusal reveals nothing new.
+            # Downward/safety transitions take capability:write (turning a
+            # capability off must not wait for an activator); upward
+            # transitions take capability:activate (C-003).
+            required = (CAPABILITY_WRITE if to in (
+                LifecycleState.DISABLED, LifecycleState.REVOKED,
+                LifecycleState.QUARANTINED, LifecycleState.REJECTED,
+                LifecycleState.DEPRECATED, LifecycleState.ARCHIVED)
+                else CAPABILITY_ACTIVATE)
+            try:
+                require_scope(scopes, required)
+            except UAOError:
+                rec0 = self.get(key)
+                self.events.emit(
+                    "capability.state_change_denied", "uao.registry", key,
+                    actor=actor, tenant=rec0.owner_tenant,
+                    data={"action": "state_change", "reason": "scope_denied",
+                          "required_scope": required, "to": to.value,
+                          "owner_tenant": rec0.owner_tenant,
+                          "attempted_by_tenant": tenant})
+                raise
         with self._lock:
             rec = self.get(key)
             if expected_revision is not None and rec.revision != expected_revision:
@@ -581,14 +658,16 @@ class CapabilityRegistry:
         return rec
 
     def disable(self, key: str, *, actor: str = "system", reason: str = "",
-                tenant: str | None = None) -> CapabilityRecord:
+                tenant: str | None = None,
+                scopes: frozenset[str] | None = None) -> CapabilityRecord:
         return self.transition(key, LifecycleState.DISABLED, actor=actor, reason=reason,
-                               tenant=tenant)
+                               tenant=tenant, scopes=scopes)
 
     def revoke(self, key: str, *, actor: str = "system", reason: str = "",
-               tenant: str | None = None) -> CapabilityRecord:
+               tenant: str | None = None,
+               scopes: frozenset[str] | None = None) -> CapabilityRecord:
         return self.transition(key, LifecycleState.REVOKED, actor=actor, reason=reason,
-                               tenant=tenant)
+                               tenant=tenant, scopes=scopes)
 
     def pin(self, capability_id: str, version: str, *, tenant: str | None = None,
             actor: str = "system") -> None:

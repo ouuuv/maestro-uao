@@ -52,9 +52,12 @@ class Harness:
                            lambda x: effects.append(x) or {"deployed": x})
         self.orch.register(quick_manifest("echo", risk_class="low"),
                            lambda x: effects.append(("echo", x)) or x)
+        # ADR-0032 (A238-C-003) tokens carry explicit role scopes; these
+        # tests exercise invoke plus the approval decide/read routes.
+        _scopes = "invoke+approval:decide+read"
         self.srv = APIServer(self.orch, port=0, tokens=[
-            f"{ALICE}:alice:default", f"{BOB}:bob:default",
-            f"{CAROL}:carol:default", f"{DAVE}:dave:other"])
+            f"{ALICE}:alice:default:{_scopes}", f"{BOB}:bob:default:{_scopes}",
+            f"{CAROL}:carol:default:{_scopes}", f"{DAVE}:dave:other:{_scopes}"])
 
     async def __aenter__(self):
         await self.srv.start()

@@ -43,7 +43,7 @@ def _raw_probe(port: int, payload: bytes, wait: float = 3.0):
 
 async def test_slowloris_partial_headers_closed_at_deadline_and_audited():
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a"],
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read"],
                     read_timeout=0.3, write_timeout=0.3)
     await srv.start()
     try:
@@ -67,7 +67,7 @@ async def test_slowloris_partial_headers_closed_at_deadline_and_audited():
 
 async def test_slowloris_partial_body_closed_at_deadline_and_audited():
     orch = Orchestrator()
-    srv = APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a"],
+    srv = APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read"],
                     read_timeout=0.3, write_timeout=0.3)
     await srv.start()
     try:
@@ -88,7 +88,7 @@ def test_invalid_timeouts_refused_at_startup():
     for kw in ({"read_timeout": 0}, {"read_timeout": -1}, {"write_timeout": float("inf")},
                {"read_timeout": float("nan")}, {"write_timeout": True}):
         with pytest.raises(ValueError):
-            APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a"], **kw)
+            APIServer(orch, port=0, tokens=["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read"], **kw)
 
 
 # ------------------------------------------------------------------ C-006

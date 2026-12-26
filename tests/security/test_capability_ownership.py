@@ -46,7 +46,7 @@ from uao.api import APIServer
 from uao.core.registry import CapabilityRegistry
 from uao.core.types import ErrorCategory, LifecycleState, UAOError
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-b:bob:tenant-b", "tok-local:local:default"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:tenant-b:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-local:local:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read"]
 
 
 def _call(base, method, path, body=None, token=None):
