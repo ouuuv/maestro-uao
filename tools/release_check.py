@@ -27,6 +27,63 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Pinned build backend (owner gate before any tag): exact version here,
+# in pyproject.toml [build-system], and hash-verified in
+# tools/build-requirements.txt. The build runs --no-build-isolation in a
+# venv whose only package is that hash-verified backend, so pip never
+# resolves a floating setuptools from the network at build time.
+BUILD_BACKEND = "setuptools==68.1.2"
+BUILD_REQUIREMENTS = ROOT / "tools" / "build-requirements.txt"
+
+PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy",
+              "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PIP_CERT")
+
+
+def check_network_env(env: dict) -> list[str]:
+    """Preflight proxy/CA configuration; clear problems, never values.
+
+    A stripped environment (``env -i``) that drops proxy/CA variables
+    otherwise surfaces as an opaque SSL error from pip. Dangling CA
+    paths and scheme-less proxy values are detectable up front; a
+    wholly absent proxy/CA setup is legitimate on a direct network,
+    so absence alone is not flagged here -- diagnose_network_failure
+    covers that case when a fetch actually fails.
+    """
+    problems = []
+    for var in CA_VARS:
+        value = env.get(var)
+        if value and not Path(value).is_file():
+            problems.append(
+                f"{var} points to a missing file; fix or unset it "
+                f"(a stripped environment may have dropped the real CA bundle)")
+    for var in PROXY_VARS:
+        value = env.get(var)
+        if value and "://" not in value:
+            problems.append(
+                f"{var} has no scheme (expected e.g. http://host:port); "
+                f"pip will fail to use it as a proxy")
+    return problems
+
+
+def diagnose_network_failure(text: str, env: dict) -> str:
+    """Translate an opaque pip SSL/proxy failure into an actionable line."""
+    markers = ("SSLError", "CERTIFICATE_VERIFY_FAILED", "wrong version number",
+               "ProxyError", "Cannot connect to proxy")
+    if not any(m in text for m in markers):
+        return ""
+    present = [v for v in PROXY_VARS + CA_VARS if env.get(v)]
+    missing = [v for v in ("https_proxy", "HTTPS_PROXY") + CA_VARS
+               if not env.get(v)]
+    return (
+        "\nnetwork diagnosis: pip could not fetch through TLS/proxy. "
+        f"proxy/CA variables present: {present or 'none'}; "
+        f"absent: {missing}. If this environment needs a proxy or a "
+        "custom CA bundle, export https_proxy/HTTPS_PROXY and "
+        "SSL_CERT_FILE (or REQUESTS_CA_BUNDLE/PIP_CERT) before running; "
+        "a stripped environment (env -i) drops them and pip then fails "
+        "with an opaque SSL error. Values are never printed.")
+
 
 def check_wheel_contents(names: list[str]) -> list[str]:
     """Wheel policy: kernel + ui assets + entry point; no tests/evidence."""
@@ -71,25 +128,38 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 
 
 def build(out: Path) -> tuple[Path, Path]:
-    """Build wheel + sdist into ``out`` with pip build isolation."""
+    """Build wheel + sdist into ``out`` with the pinned, hash-verified backend.
+
+    One throwaway venv gets exactly BUILD_BACKEND installed with
+    --require-hashes; wheel and sdist then build --no-build-isolation
+    inside it, so no floating backend is fetched at build time.
+    """
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PIP_DISABLE_PIP_VERSION_CHECK="1")
-    r = _run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(out), str(ROOT)],
-             env=env, timeout=900)
-    if r.returncode != 0:
-        raise RuntimeError(f"wheel build failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-    # sdist via the PEP 517 backend in a throwaway venv that has setuptools,
-    # so the result does not depend on the caller's environment
-    with tempfile.TemporaryDirectory(prefix="uao-sdist-") as tmp:
+    problems = check_network_env(env)
+    if problems:
+        raise RuntimeError("network environment check failed:\n- "
+                           + "\n- ".join(problems))
+    with tempfile.TemporaryDirectory(prefix="uao-build-") as tmp:
         venv = Path(tmp) / "venv"
         r = _run([sys.executable, "-m", "venv", str(venv)], timeout=300)
         if r.returncode != 0:
             raise RuntimeError(f"venv creation failed:\n{r.stderr[-1000:]}")
         py = venv / "bin" / "python"
-        r = _run([str(py), "-m", "pip", "install", "--quiet", "setuptools>=68"],
-                  env=env, timeout=900)
+        r = _run([str(py), "-m", "pip", "install", "--quiet",
+                  "--require-hashes", "-r", str(BUILD_REQUIREMENTS)],
+                 env=env, timeout=900)
         if r.returncode != 0:
-            raise RuntimeError(f"setuptools install failed:\n{r.stderr[-2000:]}")
+            raise RuntimeError(
+                f"pinned backend install failed ({BUILD_BACKEND}):\n"
+                f"{r.stderr[-2000:]}"
+                + diagnose_network_failure(r.stdout + r.stderr, env))
+        r = _run([str(py), "-m", "pip", "wheel", "--no-deps",
+                  "--no-build-isolation", "-w", str(out), str(ROOT)],
+                 env=env, timeout=900)
+        if r.returncode != 0:
+            raise RuntimeError(f"wheel build failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}"
+                               + diagnose_network_failure(r.stdout + r.stderr, env))
         code = ("from setuptools import build_meta; "
                 f"print(build_meta.build_sdist({str(out)!r}))")
         r = _run([str(py), "-c", code], cwd=ROOT, env=env, timeout=900)

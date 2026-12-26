@@ -78,3 +78,39 @@ def test_load_benchmark_records_cpu_model():
         concurrency = 8
     env = bench.environment("sqlite", Args())
     assert "cpu_model" in env and env["cpu_model"]
+
+
+def test_build_backend_pinned_exact_with_hashes():
+    rc = _load("release_check_pin", "tools/release_check.py")
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'"{rc.BUILD_BACKEND}"' in pyproject
+    assert ">=" not in rc.BUILD_BACKEND  # exact pin, never floating
+    req = (ROOT / "tools" / "build-requirements.txt").read_text(encoding="utf-8")
+    assert '"wheel==0.45.1"' in pyproject and "wheel==0.45.1" in req
+    assert rc.BUILD_BACKEND in req
+    assert req.count("--hash=sha256:") >= 4  # wheel+sdist per pinned package
+    src = (ROOT / "tools" / "release_check.py").read_text(encoding="utf-8")
+    assert "--require-hashes" in src
+    assert "--no-build-isolation" in src
+    assert "setuptools>=" not in src  # no floating fetch at build time
+
+
+def test_network_env_preflight_and_diagnosis():
+    rc = _load("release_check_net", "tools/release_check.py")
+    # dangling CA path and scheme-less proxy are caught up front,
+    # with variable names only, never values
+    problems = rc.check_network_env(
+        {"SSL_CERT_FILE": "/nonexistent/ca.pem",
+         "https_proxy": "proxy.invalid:8080"})
+    assert any("SSL_CERT_FILE" in p for p in problems)
+    assert any("https_proxy" in p for p in problems)
+    assert all("proxy.invalid" not in p for p in problems)
+    # a direct-network environment (nothing set) is legitimate
+    assert rc.check_network_env({}) == []
+    # opaque pip SSL failure becomes an actionable diagnosis
+    diag = rc.diagnose_network_failure(
+        "SSLError(1, '[SSL: WRONG_VERSION_NUMBER] wrong version number')", {})
+    assert "https_proxy" in diag and "SSL_CERT_FILE" in diag
+    assert "env -i" in diag
+    # unrelated failures get no network diagnosis
+    assert rc.diagnose_network_failure("error: no such file", {}) == ""
