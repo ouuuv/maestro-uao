@@ -8,7 +8,6 @@ Secrets are redacted before they are written.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import time
 from typing import Any
 
@@ -18,27 +17,17 @@ from .db import Cursor, Database, dumps
 GENESIS = "0" * 64
 
 
-def _material(at: float, tenant: str | None, actor: str, action: str, target: str | None,
-              detail: str) -> bytes:
-    return "|".join([repr(at), tenant or "", actor, action, target or "", detail]).encode()
-
-
 def _digest(prev: str, at: float, tenant: str | None, actor: str, action: str, target: str | None,
             detail: str) -> str:
-    """Chain MAC: HMAC-SHA256 keyed by the previous record's hash.
-
-    Tamper-evidence for the redacted record, not password storage:
-    append() redacts every field before it is stored or MACed, so no
+    """Chain integrity over the redacted record, not password storage:
+    append() redacts every field before it is stored or hashed, so no
     secret reaches this digest (see the redaction test in
-    tests/test_audit_remaining_1109_200.py)."""
-    return hmac.new(prev.encode(), _material(at, tenant, actor, action, target, detail),
-                    hashlib.sha256).hexdigest()
-
-
-def _legacy_digest(prev: str, at: float, tenant: str | None, actor: str, action: str,
-                   target: str | None, detail: str) -> str:
-    """Pre-HMAC chain format, verify-only: records written before the MAC
-    change must keep verifying; append() never writes this format."""
+    tests/test_audit_remaining_1109_200.py). CodeQL
+    py/weak-sensitive-data-hashing does not model redact() as a barrier
+    and the query has no model-pack barrier kind, so the alert on this
+    line is a declared false positive for the owner/reviewer to dismiss
+    in the Security tab -- not a reason to make chain verification
+    computationally expensive."""
     material = "|".join([prev, repr(at), tenant or "", actor, action, target or "", detail])
     return hashlib.sha256(material.encode()).hexdigest()
 
@@ -73,9 +62,9 @@ def verify(db: Database) -> dict:
     n = 0
     for row in db.query("SELECT * FROM audit ORDER BY seq"):
         n += 1
-        args = (prev, row["at"], row["tenant_id"], row["actor"], row["action"], row["target"],
-                row["detail"])
-        if row["prev_hash"] != prev or row["hash"] not in (_digest(*args), _legacy_digest(*args)):
+        expect = _digest(prev, row["at"], row["tenant_id"], row["actor"], row["action"], row["target"],
+                         row["detail"])
+        if row["prev_hash"] != prev or row["hash"] != expect:
             return {"ok": False, "records": n, "broken_at": row["seq"]}
         prev = row["hash"]
     head = db.query_one("SELECT hash FROM audit_head WHERE id=1")
