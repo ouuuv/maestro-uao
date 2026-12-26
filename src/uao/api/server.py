@@ -32,6 +32,29 @@ closed, C-001) unless ``allow_anonymous=True`` is passed explicitly;
 loopback without tokens starts with a warning, actor ``"local"`` and the
 single tenant ``"default"``.
 
+Token expiry and rotation (F-005): an entry may carry an optional
+``;exp=<unix-seconds>`` suffix (``token:actor:tenant;exp=1893456000``);
+the token is valid iff ``now < exp`` and an expired token answers 401
+exactly like an unknown one (only the audit reason, ``token_expired``,
+distinguishes them). Entries without the suffix never expire. The suffix
+is stripped before the colon split, so it composes unchanged with a
+scoped entry form whose scope field contains ':' and '+'.
+Rotation needs no downtime and no restart: old and new entries for the
+same actor:tenant may coexist with different expiries (overlap), and with
+``UAO_API_TOKENS_FILE`` (or ``tokens_file=``) the entries live in a file
+(one entry per line, or comma-separated) that is re-read when it changes
+on the running server; revoking a token is rewriting the file without
+it. A malformed, empty or deleted replacement never falls back to
+anonymous access and never locks out the last good set -- the last good
+entries stay in force, the failure is logged and audited
+(``token_reload_failed``), and a later good file is picked up again.
+An already-expired entry is accepted in configuration (it simply never
+authenticates), so a rotation file may keep listing the old token past
+its expiry; a server whose tokens have all expired is still token-mode,
+never anonymous ``local``. Setting both ``UAO_API_TOKENS`` and
+``UAO_API_TOKENS_FILE``, or passing both ``tokens=`` and
+``tokens_file=``, refuses startup as ambiguous.
+
 Read/control paths after creation are tenant-filtered (A23-H-003): workflow
 lists, events and pending approvals show only the token tenant's, and a
 workflow or approval id belonging to another tenant answers 404 -- never
@@ -117,8 +140,9 @@ import math
 import os
 import re
 import sys
+import time
 import urllib.parse
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..core.orchestrator import Orchestrator
 from ..core.registry import Query
@@ -174,6 +198,96 @@ def _check_limit(name: str, value: Any, lo: float, hi: float) -> Any:
     return value
 
 
+#: Largest accepted ``;exp=`` value (9999-12-31T23:59:59Z). Anything beyond
+#: is a typo (e.g. milliseconds pasted as seconds), not a real expiry.
+_MAX_TOKEN_EXP = 253402300799
+
+
+def _parse_token_entry(entry: str) -> tuple[str, int | None]:
+    """Split one token entry into (entry, expires_at | None).
+
+    The optional ``;exp=<unix-seconds>`` suffix is stripped *before* any
+    colon split, so it composes with entry forms whose later fields
+    contain ':' or '+' (the scoped form). Any other ';' parameter, a
+    duplicate, or a non-digit / out-of-range value refuses startup:
+    a silently ignored expiry would be a token that never dies.
+    """
+    if not isinstance(entry, str) or not entry:
+        raise ValueError(
+            "invalid API token entry: expected 'token:actor:tenant' with "
+            "three non-empty parts and no wildcard tenant, optionally "
+            "suffixed ';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...)")
+    head, sep, suffix = entry.partition(";")
+    if not sep:
+        return entry, None
+    if not head or ";" in suffix or not suffix.startswith("exp="):
+        raise ValueError(
+            "invalid API token entry: the only accepted suffix is a single "
+            "';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...)")
+    raw = suffix[4:]
+    if not raw.isdigit() or not raw.isascii() or len(raw) > 12:
+        raise ValueError(
+            "invalid API token expiry: expected ';exp=<unix-seconds>' as "
+            "plain decimal digits (UAO_API_TOKENS / tokens=...)")
+    exp = int(raw)
+    if not 0 < exp <= _MAX_TOKEN_EXP:
+        raise ValueError(
+            "invalid API token expiry: ';exp=' must be a unix time in "
+            f"seconds between 1 and {_MAX_TOKEN_EXP}")
+    return head, exp
+
+
+def _parse_token_entries(entries: Iterable[str]) -> dict[str, tuple[str, str, int | None]]:
+    """{token: (actor, tenant, expires_at | None)}; malformed refuses.
+
+    Multiple entries may share one actor:tenant (rotation overlap); one
+    token value may appear only once, whatever its expiry.
+    """
+    tokens: dict[str, tuple[str, str, int | None]] = {}
+    for entry in entries:
+        head, exp = _parse_token_entry(entry)
+        parts = head.split(":")
+        if len(parts) != 3 or not all(parts) or parts[2] == "*":
+            raise ValueError(
+                "invalid API token entry: expected exactly "
+                "'token:actor:tenant' with three non-empty parts and no "
+                "wildcard tenant, optionally suffixed "
+                "';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...)")
+        token, actor, tenant = parts
+        if token in tokens:
+            raise ValueError(
+                "duplicate API token entry: expected one "
+                "'token:actor:tenant' entry per token")
+        tokens[token] = (actor, tenant, exp)
+    return tokens
+
+
+def _read_token_file(path: str) -> dict[str, tuple[str, str, int | None]]:
+    """Parse a tokens file: one entry per line, or comma-separated.
+
+    Blank lines are ignored; there is no comment syntax (a '#' line is a
+    malformed entry and refuses, rather than being silently skipped).
+    An empty file refuses: it is never anonymous mode.
+    """
+    try:
+        mode = os.stat(path).st_mode
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as e:
+        raise ValueError(f"cannot read API tokens file {path!r}: {e}") from None
+    if mode & 0o077:
+        logging.getLogger("uao.api").warning(
+            "API tokens file %r is group/world-accessible (mode %o); "
+            "it holds bearer tokens, chmod 600 it", path, mode & 0o777)
+    entries = [e.strip() for chunk in text.splitlines()
+               for e in chunk.split(",") if e.strip()]
+    if not entries:
+        raise ValueError(
+            f"API tokens file {path!r} contains no token entries; an "
+            "empty file is not anonymous mode")
+    return _parse_token_entries(entries)
+
+
 class APIServer:
     def __init__(self, orch: Orchestrator, host: str = "127.0.0.1", port: int = 8700,
                  tokens: Iterable[str] | None = None, allow_anonymous: bool = False,
@@ -186,7 +300,9 @@ class APIServer:
                  allowed_origins: Iterable[str] | None = None,
                  allowed_hosts: Iterable[str] | None = None,
                  read_timeout: float | None = None,
-                 write_timeout: float | None = None):
+                 write_timeout: float | None = None,
+                 tokens_file: str | None = None,
+                 clock: Callable[[], float] | None = None):
         self.orch = orch
         self.host, self.port = host, port
         # Hardening limits: explicit argument > UAO_API_* env > default.
@@ -233,25 +349,43 @@ class APIServer:
             self.request_line_timeout = self.header_timeout = self.body_timeout = float(read_timeout)
         self.write_timeout = float(_check_limit(
             "write_timeout", write_timeout if write_timeout is not None else 30.0, 0.01, 3600))
-        if tokens is None:
+        self._clock = clock if clock is not None else time.time
+        # Token source: exactly one of tokens= / tokens_file= / the two
+        # environment variables. Two sources at once is ambiguous about
+        # which set rotation edits, so it refuses startup. An explicit
+        # tokens= still overrides the environment, as before.
+        env_file = os.environ.get("UAO_API_TOKENS_FILE", "")
+        if tokens is not None and tokens_file is not None:
+            raise ValueError(
+                "ambiguous API token source: pass tokens= or tokens_file=, "
+                "not both")
+        if tokens is None and tokens_file is None and env_file \
+                and os.environ.get("UAO_API_TOKENS", ""):
+            raise ValueError(
+                "ambiguous API token source: set UAO_API_TOKENS or "
+                "UAO_API_TOKENS_FILE, not both")
+        self._tokens_file = tokens_file if tokens_file is not None else (
+            env_file if tokens is None and env_file else None)
+        self._tokens_stamp: tuple[int, int, int] | None = None
+        if self._tokens_file is not None:
+            # Initial load failure refuses startup (fail closed); only a
+            # later bad replacement keeps the last good set (see reload).
+            self.tokens = _read_token_file(self._tokens_file)
+            self._tokens_stamp = self._stamp_tokens_file()
+        elif tokens is None:
             env = os.environ.get("UAO_API_TOKENS", "")
-            entries = env.split(",") if env else []
+            self.tokens = _parse_token_entries(env.split(",") if env else [])
         else:
-            entries = list(tokens)
-        self.tokens: dict[str, tuple[str, str]] = {}
-        for entry in entries:
-            parts = entry.split(":") if isinstance(entry, str) else []
-            if len(parts) != 3 or not all(parts) or parts[2] == "*":
-                raise ValueError(
-                    "invalid API token entry: expected exactly "
-                    "'token:actor:tenant' with three non-empty parts and no "
-                    "wildcard tenant (UAO_API_TOKENS / tokens=...)")
-            token, actor, tenant = parts
-            if token in self.tokens:
-                raise ValueError(
-                    "duplicate API token entry: expected one "
-                    "'token:actor:tenant' entry per token")
-            self.tokens[token] = (actor, tenant)
+            self.tokens = _parse_token_entries(list(tokens))
+        # Token mode is a configuration fact, not "some token is currently
+        # unexpired": an all-expired set must never degrade to anonymous.
+        self._token_mode = bool(self.tokens)
+        expired = sum(1 for _, _, exp in self.tokens.values()
+                      if exp is not None and self._clock() >= exp)
+        if expired:
+            logging.getLogger("uao.api").warning(
+                "%d of %d configured API token(s) are already expired and "
+                "will not authenticate", expired, len(self.tokens))
         if allow_anonymous and not self.tokens:
             logging.getLogger("uao.api").warning(
                 "allow_anonymous=True: unauthenticated access to every endpoint as actor 'local'")
@@ -494,20 +628,76 @@ class APIServer:
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
         await asyncio.wait_for(w.drain(), self.write_timeout)
 
-    def _principal(self, headers: dict[str, str]) -> tuple[str, str] | None:
-        """(actor, tenant) bound to the bearer token; loopback without
-        tokens is the single local principal on tenant "default"."""
-        if not self.tokens:
-            return "local", "default"
+    def _stamp_tokens_file(self) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(self._tokens_file)  # type: ignore[arg-type]
+        except OSError:
+            return None
+        return st.st_ino, st.st_mtime_ns, st.st_size
+
+    def _reload_tokens_if_changed(self) -> None:
+        """Hot rotation: re-read the tokens file when it changes.
+
+        The whole replacement is parsed before anything swaps, and only a
+        fully valid, non-empty set replaces the current one. A malformed,
+        empty or deleted file keeps the last good set in force (never
+        anonymous, never locked out) and is logged/audited once per
+        change; a later good file is picked up again. The stamp is
+        updated even on failure so one bad file is not re-audited on
+        every request.
+        """
+        if self._tokens_file is None:
+            return
+        stamp = self._stamp_tokens_file()
+        if stamp == self._tokens_stamp:
+            return
+        self._tokens_stamp = stamp
+        try:
+            if stamp is None:
+                raise ValueError(
+                    f"API tokens file {self._tokens_file!r} is missing")
+            fresh = _read_token_file(self._tokens_file)
+        except ValueError as e:
+            logging.getLogger("uao.api").error(
+                "API token reload failed, keeping last good set: %s", e)
+            self._audit("token_reload_failed", 401)
+            return
+        self.tokens = fresh
+        logging.getLogger("uao.api").info(
+            "API tokens reloaded from file: %d entr%s in force",
+            len(fresh), "y" if len(fresh) == 1 else "ies")
+
+    def _authenticate(self, headers: dict[str, str],
+                      ) -> tuple[tuple[str, str] | None, str | None]:
+        """((actor, tenant), None) or (None, audit reason).
+
+        Loopback without configured tokens is the single local principal
+        on tenant "default". An expired token fails with reason
+        ``token_expired`` for the audit log only; the HTTP response is
+        the same 401 as an unknown token.
+        """
+        self._reload_tokens_if_changed()
+        if not self._token_mode:
+            return ("local", "default"), None
         auth = headers.get("authorization", "")
         if not auth.startswith("Bearer "):
-            return None
+            return None, "unauthorized"
         presented = auth[7:].encode()
+        now = self._clock()
         matched: tuple[str, str] | None = None
-        for token, principal in self.tokens.items():
+        expired_match = False
+        for token, (actor, tenant, exp) in self.tokens.items():
             if hmac.compare_digest(presented, token.encode()):
-                matched = principal
-        return matched
+                if exp is None or now < exp:
+                    matched = (actor, tenant)
+                else:
+                    expired_match = True
+        if matched is not None:
+            return matched, None
+        return None, "token_expired" if expired_match else "unauthorized"
+
+    def _principal(self, headers: dict[str, str]) -> tuple[str, str] | None:
+        return self._authenticate(headers)[0]
 
     # ------------------------------------------------------------------- CSRF
     @staticmethod
@@ -544,7 +734,7 @@ class APIServer:
                         version: str) -> str | None:
         """Reason code if this anonymous-mode request is refused, else None.
         See the module docstring for the design and its residual."""
-        if self.tokens:
+        if self._token_mode:
             return None  # bearer tokens are not ambient; nothing to forge
         # Every anonymous mode, loopback-bound or allow_anonymous on a
         # non-loopback bind: Host must name a loopback or allowlisted host
@@ -600,9 +790,10 @@ class APIServer:
             return 403, {"error": "forbidden"}, "application/json"
         if parts == ["health"]:
             return 200, {"status": "ok"}, "application/json"
-        principal = self._principal(headers)
+        principal, auth_reason = self._authenticate(headers)
         if principal is None:
-            self._audit("unauthorized", 401, method, target, peer=peer)
+            self._audit(auth_reason or "unauthorized", 401, method, target,
+                        peer=peer)
             return 401, {"error": "unauthorized"}, "application/json"
         actor, tenant = principal
 

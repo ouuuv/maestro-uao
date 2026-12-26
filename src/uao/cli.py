@@ -85,7 +85,8 @@ def _orch(args: argparse.Namespace) -> Orchestrator:
 async def _serve(args: argparse.Namespace) -> None:
     from .api.server import APIServer
     orch = _orch(args)
-    srv = APIServer(orch, args.host, args.port, allow_anonymous=args.allow_anonymous)
+    srv = APIServer(orch, args.host, args.port, allow_anonymous=args.allow_anonymous,
+                    tokens_file=args.tokens_file)
     await srv.start()
     print(f"maestro-uao listening on http://{srv.host}:{srv.port}", file=sys.stderr)
 
@@ -144,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=8700)
     s.add_argument("--allow-anonymous", action="store_true",
                    help="explicitly allow anonymous API access on a non-loopback host")
+    s.add_argument("--tokens-file",
+                   help="file of API token entries (token:actor:tenant[;exp=<unix>], "
+                        "one per line), re-read on change for no-downtime rotation; "
+                        "equivalent to UAO_API_TOKENS_FILE")
     r = sub.add_parser("run")
     r.add_argument("plan")
     r.add_argument("--fleet")

@@ -27,6 +27,15 @@ than it is.
   invocations. Reproduce:
   `python benchmarks/scale.py --capabilities 1000000 --agents 1000000 --invocations 200000`
   (environment and honest reading in `benchmarks/RESULTS.md`).
+- Kernel API token expiry and no-downtime rotation (F-005): optional
+  `;exp=<unix-seconds>` entry suffix (expired = 401, indistinguishable from
+  unknown; `;` is now reserved in token/actor/tenant -- a breaking change
+  for entries containing it), overlapping old/new entries for one
+  actor:tenant, and a hot-reloaded tokens file (`UAO_API_TOKENS_FILE` /
+  `uao serve --tokens-file`) where removing a line revokes the token and a
+  malformed/empty/deleted replacement keeps the last good set, never
+  anonymous access. Covered by
+  `tests/security/test_kernel_token_expiry_rotation.py`.
 - Tenant-bound API tokens (`token:actor:tenant`) with tenant filtering on
   write, read/control and execution paths, and classified, contained
   failures with a hash-chained event log (HMAC-SHA256 when
