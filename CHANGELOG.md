@@ -10,6 +10,21 @@ version, not a tagged release. The two lists below state what the current
 0.1.0 tree does and does not prove, so the number cannot be read as more
 than it is.
 
+## Breaking changes (unreleased, pending first tag)
+
+- **VirtualAgent persisted state: abandoned, not migrated** (owner
+  decision 2026-12-26, xuuux-voox decision 4; PR #60, A1109 H-001).
+  Tenant isolation moved persisted VirtualAgent state from the
+  pre-isolation `actor:{type_key}` namespace to the tenant-bound
+  `actor:v2:{len}:{tenant}:{len}:{type_key}` namespace. State written
+  under the old namespace has no provable tenant attribution -- reading
+  it back for any tenant would re-open the cross-tenant leak H-001
+  closed -- so it is **never read back and no migration is provided**:
+  on upgrade, virtual agents start from fresh state. Operators who need
+  old state must extract it before upgrading, under their own tenant
+  attribution judgement; the old records are left in the store
+  untouched (not deleted) by this change.
+
 ## What 0.1.0 proves (with reproduction)
 
 - A universal-coordinator identity decided by the owner on 2026-12-24
