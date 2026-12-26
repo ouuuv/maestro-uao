@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import sys
 import time
 import traceback
@@ -48,6 +49,38 @@ FALLBACK_SAFE = frozenset({ErrorCategory.RATE_LIMITED, ErrorCategory.TRANSIENT_U
 
 #: Idempotency keys are stored (tenant-scoped) for the store TTL; cap them.
 MAX_IDEMPOTENCY_KEY = 255
+
+#: Server-issued approval handles are ``apr_`` + uuid4 hex; accept that
+#: shape (bounded) and nothing else, so a malformed handle is a caller
+#: error, never a lookup key (A200-M-01).
+APPROVAL_ID_RE = re.compile(r"^apr_[A-Za-z0-9_-]{1,64}$")
+
+
+def _scope_task_component(scope: str | None) -> str | None:
+    """Bare task component of a qualified approval scope, for event
+    attribution; ``None`` for a direct (unscoped) approval."""
+    if not scope:
+        return None
+    head, sep, rest = scope.partition(":")
+    if not sep or not head.isdigit():
+        return scope  # legacy/manual scope stored verbatim
+    rest = rest[int(head):]
+    if not rest.startswith(":"):
+        return scope
+    head, sep, task = rest[1:].partition(":")
+    if not sep or not head.isdigit() or len(task) != int(head):
+        return scope
+    return task
+
+
+def _approval_scope(workflow_id: str, task_component: str) -> str:
+    """Qualified approval scope (A200-M-01 A14): length-prefixed so no
+    workflow/task split can impersonate another boundary -- workflow
+    ``"1:x"`` task ``"y"`` and workflow ``"1"`` task ``"x:1:y"`` differ.
+    ``task_component`` is the task id, or ``task[index]`` for a for_each
+    item, so identical items never share one approval."""
+    return (f"{len(workflow_id)}:{workflow_id}:"
+            f"{len(task_component)}:{task_component}")
 
 
 def _require_finite_positive(name: str, value: Any) -> None:
@@ -221,20 +254,52 @@ class Orchestrator:
                      idempotency_key: str | None = None, timeout: float | None = None,
                      max_attempts: int | None = None, actor_id: str | None = None,
                      output_schema: dict[str, Any] | bool | None = None, fallback: bool = True,
-                     trace_id: str | None = None, context: dict[str, Any] | None = None) -> Envelope:
+                     trace_id: str | None = None, context: dict[str, Any] | None = None,
+                     approval_id: str | None = None,
+                     _scope_suffix: str | None = None) -> Envelope:
         """Invoke one capability (explicit id or selected by ``query``) and return an Envelope.
+
+        A high-risk call returns ``NEEDS_APPROVAL`` carrying the
+        server-issued ``approval_id`` in provenance; after a different
+        actor grants it, echo the same request with
+        ``approval_id=<that id>`` to consume the grant exactly once
+        (A200-M-01). The grant is bound to tenant, requesting actor,
+        capability@version, operation and the canonical request digest
+        (input, context, output_schema, fallback, actor_id); a mismatched,
+        unknown, denied, used or expired handle is a ``failed`` envelope
+        with an ``approval_*`` code and never executes. Presenting a
+        handle for a call that needs no approval is refused explicitly.
+        A scoped call (explicit ``task_id``, as workflow tasks use) may
+        also consume by scope alone, under the same binding.
 
         Never raises for capability failures -- the error is classified inside the Envelope.
         Caller errors raise UAOError instead: a non-finite/non-positive
-        ``timeout``, an over-long idempotency key, or reusing an idempotency
-        key for a different request (``idempotency_conflict``, HTTP 409).
+        ``timeout``, a malformed ``approval_id``, an over-long idempotency
+        key, or reusing an idempotency key for a different request
+        (``idempotency_conflict``, HTTP 409).
         """
         _require_finite_positive("timeout", timeout)
+        if approval_id is not None and (not isinstance(approval_id, str)
+                                        or not APPROVAL_ID_RE.match(approval_id)):
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "approval_id must be a server-issued approval handle",
+                           code="invalid_approval_id", retryable=False)
+        for _name, _value in (("workflow_id", workflow_id), ("task_id", task_id)):
+            if _value is not None and not isinstance(_value, str):
+                raise UAOError(ErrorCategory.INVALID_INPUT,
+                               f"{_name} must be a string",
+                               code=f"invalid_{_name}", retryable=False)
+        # Approval scope exists only for a scoped call (explicit task_id);
+        # a direct call is consumed by naming the approval, never by a
+        # regenerated task id (the A200-M-01 defect).
+        approval_scope = (_approval_scope(workflow_id or "", _scope_suffix or task_id)
+                          if task_id is not None else None)
         kw = dict(capability=capability, operation=operation, input=input, query=query, tenant=tenant,
                   actor=actor, workflow_id=workflow_id or "adhoc", task_id=task_id or new_id("tsk_"),
                   timeout=timeout, max_attempts=max_attempts, actor_id=actor_id,
                   output_schema=output_schema, fallback=fallback, trace_id=trace_id or new_id("trc_"),
-                  context=context or {})
+                  context=context or {}, approval_id=approval_id,
+                  approval_scope=approval_scope)
         if idempotency_key:
             if not isinstance(idempotency_key, str) or len(idempotency_key) > MAX_IDEMPOTENCY_KEY:
                 raise UAOError(ErrorCategory.INVALID_INPUT,
@@ -287,7 +352,8 @@ class Orchestrator:
                         tenant: str, actor: str, workflow_id: str, task_id: str, idempotency_key: str,
                         timeout: float | None, max_attempts: int | None, actor_id: str | None,
                         output_schema: Any, fallback: bool, trace_id: str,
-                        context: dict[str, Any]) -> Envelope:
+                        context: dict[str, Any], approval_id: str | None = None,
+                        approval_scope: str | None = None) -> Envelope:
         q = query or Query(capability_id=capability, operation=operation)
         if q.operation is None:
             q.operation = operation
@@ -312,7 +378,9 @@ class Orchestrator:
                                          workflow_id=workflow_id, task_id=task_id,
                                          idempotency_key=idempotency_key, timeout=timeout,
                                          max_attempts=max_attempts, actor_id=actor_id,
-                                         output_schema=output_schema, trace_id=trace_id, context=context)
+                                         output_schema=output_schema, trace_id=trace_id, context=context,
+                                         approval_id=approval_id, approval_scope=approval_scope,
+                                         fallback=fallback)
             env.provenance["selection"] = {"candidate": cand.to_dict(), "tried": list(tried)}
             if env.status in (ExecutionStatus.SUCCEEDED, ExecutionStatus.NEEDS_APPROVAL):
                 return env
@@ -339,7 +407,10 @@ class Orchestrator:
     async def _invoke_one(self, rec: CapabilityRecord, operation: str, input: Any, *, tenant: str, actor: str,
                           workflow_id: str, task_id: str, idempotency_key: str, timeout: float | None,
                           max_attempts: int | None, actor_id: str | None, output_schema: Any,
-                          trace_id: str, context: dict[str, Any]) -> Envelope:
+                          trace_id: str, context: dict[str, Any],
+                          approval_id: str | None = None,
+                          approval_scope: str | None = None,
+                          fallback: bool = True) -> Envelope:
         exe_id = new_id("exe_")
         manifest = self.registry.manifest(rec.key)
         op = manifest.operations.get(operation)
@@ -362,34 +433,76 @@ class Orchestrator:
                                  "capability is restricted to other tenants",
                                  code="tenant_restricted", retryable=False))
         # ---- policy (outside the model, cannot be overridden by context)
-        import hashlib as _hashlib
-        import json as _json
-        _digest = "sha256:" + _hashlib.sha256(_json.dumps(
-            {"capability": rec.key, "operation": operation, "input": input},
-            sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+        # Canonical, type-tagged request digest (A200-M-01 A15/A16): the
+        # approval binds capability@version, operation, input, context,
+        # output_schema, fallback and the effective actor_id -- everything
+        # that determines what executes -- via request_fingerprint, so
+        # (1, 2) and [1, 2] are different requests. Selection by query is
+        # bound by its result (rec.key), not its form. Timeout and retry
+        # policy stay outside, as in the idempotency fingerprint.
+        try:
+            _digest = "sha256:" + request_fingerprint(
+                tenant=tenant, capability=rec.key, operation=operation,
+                input=input, context=context, output_schema=output_schema,
+                fallback=fallback, actor_id=actor_id)
+        except RecursionError:
+            return fail(UAOError(ErrorCategory.INVALID_INPUT,
+                                 "request is nested too deeply",
+                                 code="invalid_input", retryable=False))
         preq = PolicyRequest(tenant, actor, rec.key, rec.capability_id, operation, rec.risk, rec.kind.value,
                              manifest.permissions, input_digest=_digest)
-        decision = self.policy.evaluate(preq, task_id)
+
+        def _input_contract() -> str | None:
+            # A18: checked after a categorical policy deny, before any
+            # approval is requested or consumed (see PolicyEngine.evaluate).
+            errs = validate(input, op.input_schema) if op.input_schema else []
+            return "; ".join(errs[:5]) if errs else None
+
+        decision = self.policy.evaluate(preq, approval_scope,
+                                        approval_id=approval_id,
+                                        pre_consume_check=_input_contract)
         prov["policy_version"] = decision.policy_version
         if decision.effect is Effect.DENY:
+            if decision.error_code == "invalid_input":
+                return fail(UAOError(ErrorCategory.INVALID_INPUT,
+                                     "; ".join(decision.reasons),
+                                     code="invalid_input", retryable=False))
+            if decision.error_code is not None and decision.error_code.startswith("approval_"):
+                # Generic refusal: no requester, digest or existence detail
+                # beyond the code (cross-tenant == unknown handle).
+                self.events.emit("approval.rejected", "uao.policy", rec.key, tenant=tenant,
+                                 workflow_id=workflow_id, task_id=task_id, trace_id=trace_id,
+                                 actor=actor, data={"code": decision.error_code})
+                return fail(UAOError(ErrorCategory.AUTHORIZATION,
+                                     "; ".join(decision.reasons),
+                                     code=decision.error_code, retryable=False))
             self.events.emit("policy.denied", "uao.policy", rec.key, tenant=tenant, workflow_id=workflow_id,
                              task_id=task_id, trace_id=trace_id, actor=actor,
                              data={"reasons": decision.reasons, "conflicts": decision.conflicts})
             return fail(UAOError(ErrorCategory.SECURITY_BLOCK, "; ".join(decision.reasons),
                                  code="policy_denied", retryable=False))
         if decision.effect is Effect.REQUIRE_APPROVAL:
-            appr = self.policy.request_approval(preq, "; ".join(decision.reasons), task_id)
-            self._approval_waiters.setdefault(appr.id, asyncio.get_running_loop().create_future())
-            self.events.emit("approval.requested", "uao.policy", rec.key, tenant=tenant,
-                             workflow_id=workflow_id, task_id=task_id, trace_id=trace_id, actor=actor,
-                             data={"approval_id": appr.id, "reasons": decision.reasons})
+            if decision.approval_id is not None:
+                appr = self.policy.get_approval(decision.approval_id)
+            else:
+                appr = self.policy.request_approval(preq, "; ".join(decision.reasons),
+                                                    approval_scope)
+            if appr.status == "PENDING":
+                self._approval_waiters.setdefault(appr.id, asyncio.get_running_loop().create_future())
+                self.events.emit("approval.requested", "uao.policy", rec.key, tenant=tenant,
+                                 workflow_id=workflow_id, task_id=task_id, trace_id=trace_id, actor=actor,
+                                 data={"approval_id": appr.id, "reasons": decision.reasons})
+            # A GRANTED appr here is the reminder for a retry that presented
+            # no handle: needs_approval with the standing handle, no new
+            # pending, and the grant is not consumed (A200-M-01).
             prov["approval_id"] = appr.id
             return Envelope(exe_id, rec.capability_id, rec.version, ExecutionStatus.NEEDS_APPROVAL,
                             provenance=prov)
-        # ---- input contract
-        errs = validate(input, op.input_schema) if op.input_schema else []
-        if errs:
-            return fail(UAOError(ErrorCategory.INVALID_INPUT, "; ".join(errs[:5]), retryable=False))
+        if decision.approval_id is not None:
+            prov["approval_id"] = decision.approval_id
+            self.events.emit("approval.consumed", "uao.policy", rec.key, tenant=tenant,
+                             workflow_id=workflow_id, task_id=task_id, trace_id=trace_id,
+                             actor=actor, data={"approval_id": decision.approval_id})
         # ---- breaker + rate limit
         br = self._breakers.get(rec.key)
         if br is None:
@@ -510,7 +623,8 @@ class Orchestrator:
         _require_finite_positive("ttl", ttl)
         a = self.policy.decide_approval(approval_id, approver, grant, ttl)
         self.events.emit("approval.decided", "uao.policy", a.capability_key, tenant=a.tenant,
-                         task_id=a.scope_task, actor=approver, data={"approval_id": a.id, "status": a.status})
+                         task_id=_scope_task_component(a.scope_task), actor=approver,
+                         data={"approval_id": a.id, "status": a.status})
         fut = self._approval_waiters.pop(approval_id, None)
         if fut and not fut.done():
             fut.set_result(grant)
@@ -763,23 +877,28 @@ class Orchestrator:
             return None, UAOError(ErrorCategory.TIMEOUT, "workflow deadline exceeded",
                                   retryable=False).info()
         timeout = min(x for x in (spec.timeout, remaining) if x) if (spec.timeout or remaining) else None
+        # Local handle: for_each items share ts, so ts.approval_id alone
+        # would race; each item echoes its own approval (A200-M-01 A14).
+        approval_id: str | None = None
         while True:
             env = await self.invoke(spec.capability, spec.operation, input, query=query, tenant=run.tenant,
                                     actor=run.actor, workflow_id=run.id, task_id=ts.id,
                                     idempotency_key=f"{run.id}:{idem_suffix}", timeout=timeout,
                                     max_attempts=spec.max_attempts, output_schema=spec.output_schema,
-                                    fallback=spec.fallback, trace_id=run.trace_id, actor_id=spec.actor)
+                                    fallback=spec.fallback, trace_id=run.trace_id, actor_id=spec.actor,
+                                    approval_id=approval_id, _scope_suffix=idem_suffix)
             ts.attempt += int(env.provenance.get("attempts", 1))
             ts.capability_key = env.provenance.get("capability_key", ts.capability_key)
             for k, v in env.usage.to_dict().items():
                 ts.usage[k] = ts.usage.get(k, 0) + v
             if env.status is ExecutionStatus.NEEDS_APPROVAL:
-                ts.approval_id = env.provenance["approval_id"]
+                approval_id = env.provenance["approval_id"]
+                ts.approval_id = approval_id
                 if ts.status is TaskStatus.RUNNING:
                     self._set(run, ts, TaskStatus.WAITING_APPROVAL, approval_id=ts.approval_id)
                     run.status = WorkflowStatus.WAITING_APPROVAL
                     self._checkpoint(run)
-                granted = await self._wait_approval(ts.approval_id)
+                granted = await self._wait_approval(approval_id)
                 if ts.status is TaskStatus.WAITING_APPROVAL:
                     if not granted:
                         return None, UAOError(ErrorCategory.AUTHORIZATION, "approval denied",
