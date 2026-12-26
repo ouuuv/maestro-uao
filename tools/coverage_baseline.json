@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "scope": "src/uao",
+  "branch_coverage": true,
+  "coverage_version": "7.18.0",
+  "measured_at": "2026-12-26T05:02:41.161088",
+  "files_measured": 76,
+  "totals": {
+    "percent_covered": 84.08401905586834,
+    "percent_statements_covered": 86.16940099198779,
+    "percent_branches_covered": 77.59643916913947,
+    "covered_lines": 9034,
+    "num_statements": 10484,
+    "missing_lines": 1450,
+    "excluded_lines": 21,
+    "covered_branches": 2615,
+    "num_branches": 3370,
+    "missing_branches": 755
+  },
+  "floors": {
+    "percent_covered": 84.0,
+    "percent_statements_covered": 86.1,
+    "percent_branches_covered": 77.5
+  },
+  "note": "Machine-measured by tools/coverage_ratchet.py update from a full-suite coverage json report; do not hand-edit. Floors are the measured metrics truncated to 0.1 point (measured run-to-run noise); update refuses any report whose floors would decrease."
+}

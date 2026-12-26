@@ -81,7 +81,8 @@ db/backup row mapping, soak slope, multiprocess statuses), 3 B023 loop-variable
 capture (now bound as default args), 3 B007 unused loop variables, 2 B017 blind
 `pytest.raises(Exception)` (now the append-only trigger error types per dialect),
 1 F401 unused import. After: `All checks passed!` (`ruff-after.txt`).
-Rule-set choice is an executor assumption open to owner objection; widening to
-style rules (UP/SIM/I) is deliberately not bundled with behaviour fixes.
-A CI ruff job needs workflow permission (owner/Kas); until then the gate is the
-documented local command in `CONTRIBUTING.md`.
+Rule set **approved by the owner (xuuux-voox) 2026-12-26, decision 7**
+(E9,F,W,B); widening to style rules (UP/SIM/I) is deliberately not bundled
+with behaviour fixes. The owner pushes workflow changes himself, so no
+`.github/workflows` change is in this branch; until his CI job lands, the
+gate is the documented local command in `CONTRIBUTING.md`.
