@@ -19,7 +19,7 @@ from uao import Orchestrator, quick_manifest
 from uao.api import APIServer
 from uao.core.types import UAOError
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-b:bob:tenant-b"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:tenant-b:read+invoke+capability:write+capability:activate+approval:decide+stats:read"]
 
 
 @asynccontextmanager

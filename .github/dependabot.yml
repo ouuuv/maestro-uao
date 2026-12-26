@@ -1,14 +1,25 @@
 version: 2
 updates:
+  # One pip entry only: "/" scans recursively and already covers
+  # pyproject.toml plus the hash-pinned tools/requirements-*.txt
+  # (UAO-X09-005). A second "/tools" entry duplicated every update
+  # as an identical PR pair (#39-#48); do not re-add it.
   - package-ecosystem: pip
     directory: "/"
     schedule: {interval: weekly}
     open-pull-requests-limit: 5
+    exclude-paths:
+      - "TEST_EVIDENCE/**"  # frozen evidence snapshots, not dependencies
   - package-ecosystem: github-actions
     directory: "/"
     schedule: {interval: weekly}
     open-pull-requests-limit: 5
-  - package-ecosystem: pip
-    directory: "/tools"  # hash-pinned supply-chain tooling (UAO-X09-005)
-    schedule: {interval: weekly}
-    open-pull-requests-limit: 5
+    groups:
+      # init and analyze must move together; ungrouped they split into
+      # two half-PRs (#37/#38), neither green alone.
+      codeql-action-version:
+        applies-to: version-updates
+        patterns: ["github/codeql-action/*"]
+      codeql-action-security:
+        applies-to: security-updates
+        patterns: ["github/codeql-action/*"]

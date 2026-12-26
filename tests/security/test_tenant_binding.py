@@ -1,6 +1,6 @@
 """A23-H-001: a kernel API token is bound to exactly one tenant.
 
-Token entries are ``token:actor:tenant`` in ``UAO_API_TOKENS`` and in the
+Token entries are ``token:actor:tenant:scope+scope`` in ``UAO_API_TOKENS`` and in the
 ``APIServer(tokens=...)`` parameter. The request tenant comes from the token
 alone: a body ``tenant`` naming another tenant is 403 on /invoke and
 /workflows, and omitting it acts on the token's tenant. Malformed entries
@@ -18,7 +18,7 @@ import pytest
 from uao import Orchestrator, quick_manifest
 from uao.api import APIServer
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-b:bob:tenant-b"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:tenant-b:read+invoke+capability:write+capability:activate+approval:decide+stats:read"]
 
 
 def _call(base, method, path, body=None, token=None):
@@ -88,10 +88,15 @@ async def test_omitted_tenant_acts_on_token_tenant():
 @pytest.mark.parametrize("entry", [
     "tok:alice",            # no tenant
     "tok:alice:",           # empty tenant
-    "tok:alice:tenant-a:x",  # extra part
-    "tok::tenant-a",        # empty actor
-    ":alice:tenant-a",      # empty token
-    "tok:alice:*",          # no wildcard/cross-tenant token
+    "tok:alice:tenant-a",   # old three-part form: no scopes (C-003)
+    "tok:alice:tenant-a:x",  # unknown scope
+    "tok::tenant-a:read",   # empty actor
+    ":alice:tenant-a:read",  # empty token
+    "tok:alice:*:read",     # no wildcard/cross-tenant token
+    "tok:alice:tenant-a:*",  # no wildcard scope
+    "tok:alice:tenant-a:admin",  # no admin scope
+    "tok:alice:tenant-a:read+read",  # duplicate scope
+    "tok:alice:tenant-a:read+",  # empty scope
     "garbage",              # no parts at all
 ])
 def test_malformed_token_entry_refuses_startup(entry, monkeypatch):
@@ -104,7 +109,7 @@ def test_malformed_token_entry_refuses_startup(entry, monkeypatch):
     "tok:alice",
     "tok:alice:",
     "tok:alice:tenant-a:x",
-    "tok-a:alice:tenant-a,broken-entry",
+    "tok-a:alice:tenant-a:read,broken-entry",
 ])
 def test_malformed_env_entry_refuses_startup(env, monkeypatch):
     monkeypatch.setenv("UAO_API_TOKENS", env)

@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import re
+import stat as _stat
 import tempfile
 import time
 import uuid
@@ -144,7 +145,7 @@ class ArtifactStore:
             with open(p, "rb") as f:
                 data = f.read()
         except FileNotFoundError:
-            raise ArtifactError(409, "artifact_unavailable", "artifact content is not present in this store")
+            raise ArtifactError(409, "artifact_unavailable", "artifact content is not present in this store") from None
         if hashlib.sha256(data).hexdigest() != sha:
             raise ArtifactError(500, "artifact_integrity_failed", "stored artifact failed integrity verification")
         return data
@@ -346,3 +347,97 @@ def list_artifacts(db: Database, p: Principal, *, workflow_id: str | None = None
     sql += " ORDER BY created_at DESC LIMIT ?"
     args.append(limit)
     return {"artifacts": [_view(_row(r)) for r in db.query(sql, tuple(args))]}
+
+
+#: Owner decision 2026-12-26 (xuuux-voox, decision 11): unreferenced
+#: artifact blobs are retained 30 days by default before GC may collect
+#: them. An operator may still pass an explicit ``grace_seconds``.
+DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600
+
+
+def collect_garbage(db: Database, store: ArtifactStore, *,
+                    grace_seconds: float = DEFAULT_RETENTION_SECONDS,
+                    tenant_id: str | None = None, dry_run: bool = False,
+                    now: float | None = None) -> dict:
+    """Collect unreferenced blobs older than the retention grace period.
+
+    The default retention is 30 days (owner decision 2026-12-26);
+    ``grace_seconds`` overrides it per call and must be >= 0. The grace period is also the in-flight protection: an
+    upload writes its blob before inserting metadata, so a blob younger
+    than the grace period is never touched, and the delete itself runs
+    under the per-tenant quota lock with a fresh reference check -- a
+    referenced blob is never deleted, and a concurrent deduplicated upload
+    re-creates the blob inside that same lock before inserting (see
+    ``_insert``), so collection cannot strand metadata.
+
+    Tenant isolation: with ``tenant_id`` only that tenant's directory is
+    scanned. Without it, the tenants scanned are exactly those the
+    database knows (``tenants`` union artifact owners); a store directory
+    whose tenant the database does not know is never guessed at (directory
+    names are hashed) and is left alone -- pass ``tenant_id`` explicitly
+    to collect it. Stale ``.tmp-*`` write leftovers older than the grace
+    period are collected the same way. Returns counts; ``dry_run`` reports
+    candidates and deletes nothing.
+    """
+    if grace_seconds is None or float(grace_seconds) < 0:
+        raise ValueError("grace_seconds must be >= 0 (retention grace period)")
+    cutoff = (time.time() if now is None else float(now)) - float(grace_seconds)
+    if tenant_id is not None:
+        tenants = [tenant_id]
+    else:
+        rows = db.query("SELECT tenant_id FROM tenants "
+                        "UNION SELECT DISTINCT tenant_id FROM artifacts")
+        tenants = sorted(r["tenant_id"] for r in rows)
+    report = {"tenants_scanned": tenants, "candidates": 0, "deleted": 0,
+              "bytes_reclaimed": 0, "dry_run": bool(dry_run),
+              "grace_seconds": float(grace_seconds)}
+    for tenant in tenants:
+        tdir = store._tdir(tenant)
+        if not os.path.isdir(tdir):
+            continue
+        candidates: list[tuple[str, str, int]] = []  # (path, sha or "", size)
+        for shard in sorted(os.listdir(tdir)):
+            sdir = os.path.join(tdir, shard)
+            # never follow a symlinked shard/tenant directory out of the store
+            if os.path.islink(sdir) or not os.path.isdir(sdir):
+                continue
+            for name in sorted(os.listdir(sdir)):
+                path = os.path.join(sdir, name)
+                try:
+                    st = os.lstat(path)
+                except FileNotFoundError:
+                    continue
+                if not _stat.S_ISREG(st.st_mode):
+                    continue  # symlinks/fifos/etc are not ours to delete
+                if st.st_mtime > cutoff:
+                    continue  # within grace: possibly an in-flight upload
+                if SHA_RE.fullmatch(name) and name[:2] == shard:
+                    candidates.append((path, name, st.st_size))
+                elif name.startswith(".tmp-"):
+                    candidates.append((path, "", st.st_size))
+                # anything else in the store is not ours to delete
+        for path, sha, size in candidates:
+            if sha:
+                # fresh reference check under the tenant lock, at delete time
+                with db.tx() as c:
+                    _lock_tenant(db, c, tenant)
+                    ref = c.execute(
+                        "SELECT 1 FROM artifacts WHERE tenant_id=? AND sha256=? LIMIT 1",
+                        (tenant, sha)).one()
+                    if ref is not None:
+                        continue
+                    report["candidates"] += 1
+                    if not dry_run:
+                        store.discard(tenant, sha)
+                        report["deleted"] += 1
+                        report["bytes_reclaimed"] += size
+            else:
+                report["candidates"] += 1
+                if not dry_run:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        continue
+                    report["deleted"] += 1
+                    report["bytes_reclaimed"] += size
+    return report

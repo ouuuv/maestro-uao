@@ -57,7 +57,7 @@ def test_worker_kill9_reroute_without_duplicate_effects(proc):
     proc.start_worker("w-3", "acme", ["effect.idempotent", "echo"], concurrency=3)
     proc.kill("w-victim")  # SIGKILL: no drain, no report
     statuses = wait_for(lambda: all_done(c, ids), 120, 0.5, msg="all workflows")
-    failed = [c.get(f"/v1/workflows/{w}") for w, s in zip(ids, statuses) if s != "SUCCEEDED"]
+    failed = [c.get(f"/v1/workflows/{w}") for w, s in zip(ids, statuses, strict=True) if s != "SUCCEEDED"]
     assert not failed, [(f["reason"], [(t["name"], t["error"], t["reason"]) for t in f["tasks"]]) for f in failed]
     eff = effects(proc.sink)
     keys = [k for k, _ in eff]

@@ -1,0 +1,89 @@
+FFFFF....                                                                [100%]
+=================================== FAILURES ===================================
+____________ test_pool_safe_close_failure_is_logged_without_leaking ____________
+
+caplog = <_pytest.logging.LogCaptureFixture object at 0x718c888bc4a0>
+
+    async def test_pool_safe_close_failure_is_logged_without_leaking(caplog):
+        with caplog.at_level(logging.WARNING, logger="uao.pool"):
+            await _safe_close(_BadClose())  # must not raise
+>       assert "RuntimeError" in caplog.text
+E       AssertionError: assert 'RuntimeError' in ''
+E        +  where '' = <_pytest.logging.LogCaptureFixture object at 0x718c888bc4a0>.text
+
+tests/security/test_silent_except_and_redaction.py:31: AssertionError
+_________ test_faulty_event_subscriber_is_logged_and_others_still_run __________
+
+caplog = <_pytest.logging.LogCaptureFixture object at 0x718c88765b50>
+
+    def test_faulty_event_subscriber_is_logged_and_others_still_run(caplog):
+        log = EventLog()
+        seen = []
+    
+        def bad(_ev):
+            raise RuntimeError(_SECRET)
+    
+        log.subscribe(bad)
+        log.subscribe(seen.append)
+        with caplog.at_level(logging.WARNING, logger="uao.events"):
+            log.emit("test.event", "test", "subject")
+        assert len(seen) == 1  # dispatch continues past the faulty subscriber
+>       assert "RuntimeError" in caplog.text
+E       AssertionError: assert 'RuntimeError' in ''
+E        +  where '' = <_pytest.logging.LogCaptureFixture object at 0x718c88765b50>.text
+
+tests/security/test_silent_except_and_redaction.py:47: AssertionError
+_______________ test_broken_deny_rule_fails_closed_and_is_logged _______________
+
+caplog = <_pytest.logging.LogCaptureFixture object at 0x718c887649e0>
+
+    def test_broken_deny_rule_fails_closed_and_is_logged(caplog):
+        engine = PolicyEngine(rules=[Rule("broken-deny", Layer.PLATFORM, Effect.DENY, _boom, "no")])
+        with caplog.at_level(logging.WARNING, logger="uao.policy"):
+            decision = engine.evaluate(_req())
+        assert decision.effect is Effect.DENY
+>       assert "broken-deny" in caplog.text and "RuntimeError" in caplog.text
+E       AssertionError: assert ('broken-deny' in '')
+E        +  where '' = <_pytest.logging.LogCaptureFixture object at 0x718c887649e0>.text
+
+tests/security/test_silent_except_and_redaction.py:66: AssertionError
+_____________ test_broken_allow_rule_does_not_allow_and_is_logged ______________
+
+caplog = <_pytest.logging.LogCaptureFixture object at 0x718c88766570>
+
+    def test_broken_allow_rule_does_not_allow_and_is_logged(caplog):
+        engine = PolicyEngine(rules=[Rule("broken-allow", Layer.TASK, Effect.ALLOW, _boom, "yes")])
+        with caplog.at_level(logging.WARNING, logger="uao.policy"):
+            decision = engine.evaluate(_req())
+        assert decision.effect is not Effect.ALLOW or "broken-allow" not in " ".join(decision.reasons)
+>       assert "broken-allow" in caplog.text
+E       AssertionError: assert 'broken-allow' in ''
+E        +  where '' = <_pytest.logging.LogCaptureFixture object at 0x718c88766570>.text
+
+tests/security/test_silent_except_and_redaction.py:75: AssertionError
+___________ test_bwrap_probe_failure_is_logged_and_reports_unusable ____________
+
+caplog = <_pytest.logging.LogCaptureFixture object at 0x718c88766e10>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x718c88766ea0>
+
+    def test_bwrap_probe_failure_is_logged_and_reports_unusable(caplog, monkeypatch):
+        monkeypatch.setattr(process_adapter, "_BWRAP_USABLE", None)
+    
+        def boom(*_a, **_k):
+            raise OSError(_SECRET)
+    
+        monkeypatch.setattr(process_adapter.subprocess, "run", boom)
+        with caplog.at_level(logging.WARNING, logger="uao.process"):
+            assert process_adapter._bwrap_usable("/usr/bin/bwrap") is False
+>       assert "OSError" in caplog.text
+E       AssertionError: assert 'OSError' in ''
+E        +  where '' = <_pytest.logging.LogCaptureFixture object at 0x718c88766e10>.text
+
+tests/security/test_silent_except_and_redaction.py:88: AssertionError
+=========================== short test summary info ============================
+FAILED tests/security/test_silent_except_and_redaction.py::test_pool_safe_close_failure_is_logged_without_leaking
+FAILED tests/security/test_silent_except_and_redaction.py::test_faulty_event_subscriber_is_logged_and_others_still_run
+FAILED tests/security/test_silent_except_and_redaction.py::test_broken_deny_rule_fails_closed_and_is_logged
+FAILED tests/security/test_silent_except_and_redaction.py::test_broken_allow_rule_does_not_allow_and_is_logged
+FAILED tests/security/test_silent_except_and_redaction.py::test_bwrap_probe_failure_is_logged_and_reports_unusable
+5 failed, 4 passed in 0.34s

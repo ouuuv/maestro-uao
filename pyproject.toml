@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==68.1.2", "wheel==0.45.1"]  # pinned exact; hashes in tools/build-requirements.txt
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,7 +13,7 @@ dependencies = []  # the kernel is pure standard library
 
 [project.optional-dependencies]
 yaml = ["PyYAML>=6"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "PyYAML>=6", "coverage==7.18.0", "ruff==0.17.8"]
 postgres = ["psycopg[binary]>=3.2"]  # 3.2: Connection.notifies(timeout=) (ADR-0024)
 
 [project.scripts]
@@ -31,3 +31,35 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["distributed: multi-process distributed-system tests (slower)"]
+
+[tool.ruff]
+# Completion item 4 (2026-12-26): bug-class rules only, not style churn.
+# E9 syntax, F pyflakes, W whitespace, B bugbear. Version pinned in dev deps.
+# Rule set approved by the owner (xuuux-voox) 2026-12-26, decision 7; the
+# CI workflow change is pushed by the owner himself, not in this branch.
+target-version = "py311"
+src = ["src", "tests", "tools", "benchmarks", "examples"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "W", "B"]
+
+[tool.coverage.run]
+# Completion item 5 (2026-12-26): branch coverage of the kernel package.
+branch = true
+source = ["src/uao"]
+
+[tool.coverage.report]
+# Owner decision 2026-12-26 (item 7): the 82 floor was rejected. The gate
+# is a ratchet that never decreases: tools/coverage_baseline.json holds the
+# machine-measured baseline (2026-12-26 full-suite local SQLite run:
+# line+branch 84.0840%, statements 86.1694%, branches 77.5964% over
+# src/uao, 76 files; main d4e011d measured 83.7848/85.8711/77.2997) and
+# tools/coverage_ratchet.py check fails if any metric drops below its
+# floor (measured value truncated to 0.1 point: 84.0/86.1/77.5; exact-value
+# ratcheting is flaky, two same-tree runs measured 84.1057 and 84.0840).
+# Note the owner's "86" is the statement metric (86.1694%, floor 86.1);
+# the combined line+branch number is lower because branches are 77.5964%.
+# fail_under below is only the combined-metric floor for `coverage
+# report`; the ratchet check is authoritative. Full-suite runs only.
+fail_under = 84.0
+show_missing = false

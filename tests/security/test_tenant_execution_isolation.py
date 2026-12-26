@@ -26,7 +26,7 @@ from uao.api import APIServer
 from uao.core.types import UAOError
 from uao.core.registry import Query
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-b:bob:tenant-b"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:tenant-b:read+invoke+capability:write+capability:activate+approval:decide+stats:read"]
 
 
 def _call(base, method, path, body=None, token=None):

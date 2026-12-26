@@ -1,0 +1,20 @@
+# External connector example: a separate distribution that depends on
+# maestro-uao and registers its protocol explicitly from trusted host code.
+# There is no entry-point discovery: installing this package registers
+# nothing by itself (discovery policy is an owner decision, not assumed).
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uao-example-echo"
+version = "0.1.0"
+description = "Example external Maestro UAO connector (echo + slow), outside the kernel tree."
+requires-python = ">=3.11"
+dependencies = ["maestro-uao"]
+
+[tool.setuptools.packages.find]
+include = ["uao_example_echo*"]
+
+[tool.setuptools.package-data]
+uao_example_echo = ["manifest.json"]

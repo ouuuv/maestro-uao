@@ -367,17 +367,18 @@ class Service:
                     limits.charge(c, tenant, "cost", cost, q.get("max_cost_per_day"))
                 except limits.LimitExceeded as e:
                     self.metrics["budget_rejections"] += 1
-                    raise ApiError(429, "budget_exceeded", str(e))
+                    raise ApiError(429, "budget_exceeded", str(e)) from None
             minute = c.execute("SELECT COUNT(*) FROM workflows WHERE tenant_id=? AND created_at>=?",
                                (tenant, now - 60)).scalar() or 0
             if minute >= int(q["max_workflows_per_minute"]):
                 self.metrics["backpressure_rejections"] += 1
                 raise ApiError(429, "rate_limited", "workflow submission rate exceeded")
             c.execute("INSERT INTO workflows(workflow_id, tenant_id, part, name, status, spec, created_by, created_at,"
-                      " updated_at, deadline, priority, request_key, trace_id, dirty, next_check) VALUES"
-                      " (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                      " updated_at, deadline, priority, request_key, trace_id, dirty, next_check, created_by_person_id)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
                       (wid, tenant, part, spec.get("name") or "workflow", "RUNNING", dumps(redact(spec)), p.id, now,
-                       now, deadline, int(spec.get("priority") or 0), request_key, trace_id, deadline or 0))
+                       now, deadline, int(spec.get("priority") or 0), request_key, trace_id, deadline or 0,
+                       p.person_id))
             for t in tasks:
                 tid = "t_" + uuid.uuid4().hex
                 idem = t.get("idempotency_key") or hashlib.sha256(f"{tenant}:{wid}:{t['name']}".encode()).hexdigest()
@@ -679,8 +680,8 @@ class Service:
         body = {"task_id": t["task_id"], "tenant_id": t["tenant_id"], "approval_id": a["approval_id"],
                 "command_hash": a["command_hash"], "node_id": node_id, "lease_epoch": epoch,
                 "site": (loads(t["constraints"], {}) or {}).get("site"),
-                "decisions": [{"by": d["by"], "role": d["role"], "decision": d["decision"]}
-                              for d in loads(a["decisions"], [])],
+                "decisions": [{"by": d["by"], "person_id": d.get("person_id"), "role": d["role"],
+                               "decision": d["decision"]} for d in loads(a["decisions"], [])],
                 "issued_at": now, "expires_at": now + self.cfg.ot_grant_ttl_s}
         return grants.sign(self.cfg.ot_grant_key, body)
 
@@ -823,20 +824,29 @@ class Service:
             if command_hash is not None and command_hash != a["command_hash"]:
                 raise ApiError(409, "command_mismatch", "approval is bound to a different command")
             req = loads(a["required"], {})
-            if a["requested_by"] == p.id and not req.get("allow_self"):
+            roles_needed_pre: list[str] = list(req.get("roles") or ["approver"])
+            if set(roles_needed_pre) & {"facility_owner", "safety_officer"} and not p.person_id:
+                # Safety decisions require an enrolled person, not a name a
+                # tenant admin minted (H-005/H-008). Legacy tokens are denied
+                # safety roles at authentication; this is the second gate.
+                raise ApiError(403, "person_proof_required",
+                               "safety approval requires a person-bound token")
+            if not req.get("allow_self") and (a["requested_by"] == p.id or
+                    (p.person_id and a.get("requested_by_person_id") == p.person_id)):
                 raise ApiError(403, "separation_of_duties", "requester cannot approve own request")
             decs = loads(a["decisions"], [])
-            if any(d["by"] == p.id for d in decs):
-                raise ApiError(409, "already_decided", "principal already decided")
+            if any(d["by"] == p.id or (p.person_id and d.get("person_id") == p.person_id) for d in decs):
+                raise ApiError(409, "already_decided", "person already decided")
             site = req.get("site")
             if site:
                 require(p, "approval.decide", a["tenant_id"], site=site)
             roles_needed: list[str] = list(req.get("roles") or ["approver"])
-            role_used = next((r for r in roles_needed if r in p.roles and
+            role_used = next((r for r in roles_needed if r in p.effective_roles and
                               r not in [d.get("role") for d in decs if req.get("distinct_roles")]), None)
             if role_used is None and (req.get("strict_roles") or not p.is_platform_admin):
                 raise ApiError(403, "role_required", f"one of roles {roles_needed} required")
-            decs.append({"by": p.id, "role": role_used, "decision": decision, "at": now, "note": note[:500]})
+            decs.append({"by": p.id, "person_id": p.person_id, "role": role_used,
+                         "decision": decision, "at": now, "note": note[:500]})
             status = "PENDING"
             if decision == "reject":
                 status = "REJECTED"
@@ -861,14 +871,22 @@ class Service:
         return {"approval_id": approval_id, "status": status, "decisions": decs}
 
     def create_approval(self, c: Cursor, *, tenant: str, subject_type: str, subject_id: str, command: Any,
-                        required: dict, requested_by: str, ttl_s: float | None = 86400, reason: str = "") -> dict:
+                        required: dict, requested_by: str, ttl_s: float | None = 86400, reason: str = "",
+                        requested_by_person_id: str | None = None) -> dict:
         aid = "apr_" + uuid.uuid4().hex[:16]
         ch = hashlib.sha256(dumps(command).encode()).hexdigest()
         now = time.time()
+        if requested_by_person_id is None:
+            # Bind the requester to the enrolled person behind the name, so
+            # separation of duties compares people, not spellings (H-008).
+            row = c.execute("SELECT person_id FROM persons WHERE tenant_id=? AND principal=?",
+                            (tenant, requested_by)).one()
+            requested_by_person_id = row["person_id"] if row else None
         c.execute("INSERT INTO approvals(approval_id, tenant_id, subject_type, subject_id, command_hash, required,"
-                  " status, requested_by, created_at, expires_at, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  " status, requested_by, created_at, expires_at, reason, requested_by_person_id)"
+                  " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                   (aid, tenant, subject_type, subject_id, ch, dumps(required), "PENDING", requested_by, now,
-                   now + ttl_s if ttl_s else None, reason))
+                   now + ttl_s if ttl_s else None, reason, requested_by_person_id))
         return {"approval_id": aid, "command_hash": ch}
 
     @_wakes
@@ -1011,7 +1029,7 @@ class Service:
                 ran += 1
                 try:
                     fn(c, self, t)
-                except ApiError as e:
+                except AuthError as e:  # includes ApiError; require() raises the base
                     self.native_finish(c, t, "FAILED", error=f"{e.code}: {e.message}")
         return ran
 
@@ -1193,7 +1211,8 @@ class Service:
                                                  subject_id=t["task_id"],
                                                  command={"capability": t["capability"], "input": loads(t["input"])},
                                                  required=required or {"roles": ["approver"], "count": 1},
-                                                 requested_by=w["created_by"], reason=f"task {t['name']}")
+                                                 requested_by=w["created_by"], reason=f"task {t['name']}",
+                                                 requested_by_person_id=w.get("created_by_person_id"))
                             self._event(c, t["tenant_id"], part, "approval.requested", t["task_id"],
                                         {"workflow_id": wid})
                         else:

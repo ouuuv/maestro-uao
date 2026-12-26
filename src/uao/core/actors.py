@@ -49,10 +49,13 @@ class VirtualAgent:
 
 
 class _Slot:
-    __slots__ = ("agent", "lock", "last_used", "dirty")
+    __slots__ = ("agent", "lock", "last_used", "dirty", "tenant", "type_key", "agent_id")
 
-    def __init__(self, agent: VirtualAgent):
+    def __init__(self, agent: VirtualAgent, tenant: str, type_key: str, agent_id: str):
         self.agent = agent
+        self.tenant = tenant
+        self.type_key = type_key
+        self.agent_id = agent_id
         self.lock = asyncio.Lock()
         self.last_used = time.monotonic()
         self.dirty = False
@@ -65,16 +68,24 @@ class ActorRuntime:
         self.max_active = max_active
         self.idle_ttl = idle_ttl
         self.persist_each = persist_each
-        self._active: OrderedDict[str, _Slot] = OrderedDict()
-        self._activating: dict[str, asyncio.Future[_Slot]] = {}
+        # Active-slot key is the (tenant, type_key, agent_id) tuple itself:
+        # no string encoding, so no separator in any component can collide
+        # two tenants (or types/actors) into one live instance.
+        self._active: OrderedDict[tuple[str, str, str], _Slot] = OrderedDict()
+        self._activating: dict[tuple[str, str, str], asyncio.Future[_Slot]] = {}
         self.activations = 0
         self.deactivations = 0
 
-    def _ns(self, type_key: str) -> str:
-        return f"actor:{type_key}"
+    def _ns(self, tenant: str, type_key: str) -> str:
+        # Length-prefixed components make the encoding injective for any
+        # tenant/type_key (including '/' and ':'). The v2 prefix abandons
+        # the pre-isolation "actor:{type_key}" namespace: state written
+        # there has no provable tenant attribution and is never read back.
+        return f"actor:v2:{len(tenant)}:{tenant}:{len(type_key)}:{type_key}"
 
-    async def _activate(self, type_key: str, agent_id: str, factory: Callable[[], VirtualAgent]) -> _Slot:
-        k = f"{type_key}/{agent_id}"
+    async def _activate(self, tenant: str, type_key: str, agent_id: str,
+                        factory: Callable[[], VirtualAgent]) -> _Slot:
+        k = (tenant, type_key, agent_id)
         slot = self._active.get(k)
         if slot is not None:
             self._active.move_to_end(k)
@@ -87,11 +98,11 @@ class ActorRuntime:
         try:
             agent = factory()
             agent.agent_id = agent_id
-            saved = self.store.get(self._ns(type_key), agent_id)
+            saved = self.store.get(self._ns(tenant, type_key), agent_id)
             if saved is not None:
                 agent.state = saved
             await agent.on_activate()
-            slot = _Slot(agent)
+            slot = _Slot(agent, tenant, type_key, agent_id)
             self._active[k] = slot
             self.activations += 1
             fut.set_result(slot)
@@ -104,14 +115,13 @@ class ActorRuntime:
         await self._evict_overflow()
         return slot
 
-    async def _deactivate(self, k: str, slot: _Slot) -> None:
-        type_key, agent_id = k.rsplit("/", 1) if "/" in k else (k, "")
+    async def _deactivate(self, k: tuple[str, str, str], slot: _Slot) -> None:
         async with slot.lock:
             try:
                 await slot.agent.on_deactivate()
             finally:
                 if slot.dirty or not self.persist_each:
-                    self.store.put(self._ns(type_key), agent_id, slot.agent.state)
+                    self.store.put(self._ns(slot.tenant, slot.type_key), slot.agent_id, slot.agent.state)
                 self._active.pop(k, None)
                 self.deactivations += 1
 
@@ -130,14 +140,22 @@ class ActorRuntime:
         if not agent_id or "/" in agent_id:
             raise UAOError(ErrorCategory.INVALID_INPUT, "actor id must be non-empty and contain no '/'",
                            retryable=False)
-        slot = await self._activate(type_key, agent_id, factory)
+        # Tenant comes from the bound context only (token-bound in the API,
+        # host-supplied via Orchestrator.invoke) -- never from the request
+        # input. Reject empty/non-string explicitly instead of silently
+        # falling into a shared namespace.
+        tenant = ctx.tenant
+        if type(tenant) is not str or not tenant:  # exact str: a subclass could lie in __eq__/__len__
+            raise UAOError(ErrorCategory.INVALID_INPUT, "tenant must be a non-empty string",
+                           retryable=False)
+        slot = await self._activate(tenant, type_key, agent_id, factory)
         async with slot.lock:  # one message at a time per agent
             slot.last_used = time.monotonic()
             before = repr(slot.agent.state) if self.persist_each else None
             result = await slot.agent.handle(operation, input, ctx)
             if self.persist_each:
                 if repr(slot.agent.state) != before:
-                    self.store.put(self._ns(type_key), agent_id, slot.agent.state)
+                    self.store.put(self._ns(tenant, type_key), agent_id, slot.agent.state)
             else:
                 slot.dirty = True
             return result

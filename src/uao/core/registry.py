@@ -53,6 +53,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from .events import EventLog
 from .manifest import Manifest, parse_manifest
+from .scopes import CAPABILITY_ACTIVATE, CAPABILITY_WRITE, require_scope
 from .state_machine import ACTIVATION_PATH, check_capability_transition
 from .types import (RISK_ORDER, CapabilityKind, ErrorCategory, LifecycleState, RiskClass,
                     UAOError)
@@ -258,6 +259,19 @@ EXEC_PROTOCOLS = PROCESS_PROTOCOLS + ("mcp-stdio", "mcp")
 GATED_PROTOCOLS = EXEC_PROTOCOLS + ("http-json", "rest", "openapi",
                                     "openai-chat", "model-openai", "a2a", "a2a-jsonrpc")
 
+#: Minimum declared risk_class by protocol family (C-003, ADR-0032): a
+#: capability that executes code may not declare itself below ``high``
+#: (so invocation approval cannot be evaded by self-declaration), and a
+#: gated network protocol may not declare below ``medium``.
+RISK_FLOORS = {**{p: RiskClass.HIGH for p in EXEC_PROTOCOLS},
+               **{p: RiskClass.MEDIUM for p in GATED_PROTOCOLS
+                  if p not in EXEC_PROTOCOLS}}
+
+
+def risk_floor(protocol: str) -> RiskClass | None:
+    """Declared-risk floor for a protocol, or None when ungated."""
+    return RISK_FLOORS.get(protocol)
+
 
 def _file_sha256(path: str) -> str | None:
     try:
@@ -313,6 +327,14 @@ class CapabilityRegistry:
         self._by_kind: dict[CapabilityKind, set[str]] = {}
         self._by_tag: dict[str, set[str]] = {}
         self._active: set[str] = set()
+        # H-003: visibility counters so /stats and unfiltered /capabilities
+        # totals are O(1), not a scan of every registered capability.
+        # ``tenants is None`` == visible to all; restricted records count
+        # only toward their listed tenants.  Records are never removed and
+        # ``tenants`` never changes, so counters only grow at registration.
+        self._visible_all = 0
+        self._visible_by_tenant: dict[str, int] = {}
+        self._by_state: dict[str, int] = {}
         self._pinned: dict[str, str] = {}
         self._factories: dict[str, Callable[..., Any]] = {}
         self._lock = threading.RLock()
@@ -376,7 +398,8 @@ class CapabilityRegistry:
 
     def register(self, manifest: Manifest | dict[str, Any], *, factory: Callable[..., Any] | None = None,
                  activate: bool = False, actor: str = "system", emit: bool = True,
-                 owner_tenant: str = DEFAULT_OWNER_TENANT) -> CapabilityRecord:
+                 owner_tenant: str = DEFAULT_OWNER_TENANT,
+                 scopes: frozenset[str] | None = None) -> CapabilityRecord:
         """Register a capability. It starts ``DISCOVERED`` unless ``activate`` is set.
 
         ``owner_tenant`` is the authoritative lifecycle owner, bound from
@@ -395,6 +418,44 @@ class CapabilityRegistry:
             raise UAOError(ErrorCategory.INVALID_INPUT, "owner_tenant must be a non-empty string",
                            code="invalid_owner_tenant", retryable=False)
         m = manifest if isinstance(manifest, Manifest) else parse_manifest(manifest)
+        if scopes is not None:
+            # Untrusted (token) registration: capability:write is required
+            # and the declared risk_class must meet the protocol floor, so
+            # an execution capability cannot declare itself "low" and
+            # evade invocation approval (C-003). scopes=None is the
+            # documented trusted host path and is exempt, like tenant=None.
+            required = (CAPABILITY_ACTIVATE if activate
+                        and CAPABILITY_WRITE in scopes else CAPABILITY_WRITE)
+            try:
+                require_scope(scopes, CAPABILITY_WRITE)
+                if activate:
+                    require_scope(scopes, CAPABILITY_ACTIVATE)
+            except UAOError:
+                self.events.emit(
+                    "capability.registration_denied", "uao.registry", m.key,
+                    actor=actor, tenant=owner_tenant,
+                    data={"action": "register", "reason": "scope_denied",
+                          "required_scope": required,
+                          "attempted_by_tenant": owner_tenant})
+                raise
+            floor = risk_floor(m.protocol)
+            if m.risk_class is RiskClass.UNASSESSED or (
+                    floor is not None and RISK_ORDER[m.risk_class] < RISK_ORDER[floor]):
+                self.events.emit(
+                    "capability.registration_denied", "uao.registry", m.key,
+                    actor=actor, tenant=owner_tenant,
+                    data={"action": "register", "reason": "risk_below_floor",
+                          "protocol": m.protocol,
+                          "declared_risk_class": m.risk_class.value,
+                          "risk_floor": floor.value if floor else None,
+                          "attempted_by_tenant": owner_tenant})
+                raise UAOError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"risk_class {m.risk_class.value!r} is below the floor for "
+                    f"protocol {m.protocol!r}"
+                    + (f" (minimum {floor.value!r})" if floor else
+                       " (unassessed risk is not registrable)"),
+                    code="risk_below_floor", retryable=False)
         denied: CapabilityRecord | None = None
         with self._lock:
             cur = self._by_id.get(m.capability_id)
@@ -422,6 +483,12 @@ class CapabilityRegistry:
                 self._by_kind.setdefault(rec.kind, set()).add(rec.key)
                 for t in rec.tags:
                     self._by_tag.setdefault(t, set()).add(rec.key)
+                self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
+                if rec.tenants is None:
+                    self._visible_all += 1
+                else:
+                    for t in rec.tenants:
+                        self._visible_by_tenant[t] = self._visible_by_tenant.get(t, 0) + 1
                 if factory is not None:
                     self._factories[rec.key] = factory
         if denied is not None:
@@ -440,7 +507,7 @@ class CapabilityRegistry:
         if activate:
             for st in ACTIVATION_PATH:
                 self.transition(rec.key, st, actor=actor, reason="trusted registration", emit=emit,
-                                trusted=True)
+                                trusted=True, scopes=scopes)
         return rec
 
     def register_many(self, manifests: Iterable[Manifest], *, activate: bool = False,
@@ -460,9 +527,12 @@ class CapabilityRegistry:
             rec = self.register(m, factory=factory, emit=False,
                                 owner_tenant=owner_tenant, actor=actor)
             if activate:
-                rec.state = LifecycleState.ACTIVE
-                rec.revision += len(ACTIVATION_PATH)
-                self._active.add(rec.key)
+                with self._lock:
+                    self._by_state[rec.state.value] -= 1
+                    rec.state = LifecycleState.ACTIVE
+                    self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
+                    rec.revision += len(ACTIVATION_PATH)
+                    self._active.add(rec.key)
             n += 1
         self.events.emit("capability.bulk_registered", "uao.registry", "*",
                          actor=actor, tenant=owner_tenant,
@@ -473,7 +543,8 @@ class CapabilityRegistry:
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
                    expected_revision: int | None = None, emit: bool = True,
                    evidence_ref: str | None = None, approval_ref: str | None = None,
-                   trusted: bool = False, tenant: str | None = None) -> CapabilityRecord:
+                   trusted: bool = False, tenant: str | None = None,
+                   scopes: frozenset[str] | None = None) -> CapabilityRecord:
         """Move a capability through its lifecycle.
 
         Ownership is checked before revision/validity so a non-owner
@@ -491,6 +562,29 @@ class CapabilityRegistry:
         """
         self._check_owner(self.get(key), tenant, actor=actor, action="state_change",
                           data={"to": to.value, "reason": reason[:200]})
+        if scopes is not None:
+            # Ownership/hiding was checked first, so a hidden capability
+            # answered 404 above and this refusal reveals nothing new.
+            # Downward/safety transitions take capability:write (turning a
+            # capability off must not wait for an activator); upward
+            # transitions take capability:activate (C-003).
+            required = (CAPABILITY_WRITE if to in (
+                LifecycleState.DISABLED, LifecycleState.REVOKED,
+                LifecycleState.QUARANTINED, LifecycleState.REJECTED,
+                LifecycleState.DEPRECATED, LifecycleState.ARCHIVED)
+                else CAPABILITY_ACTIVATE)
+            try:
+                require_scope(scopes, required)
+            except UAOError:
+                rec0 = self.get(key)
+                self.events.emit(
+                    "capability.state_change_denied", "uao.registry", key,
+                    actor=actor, tenant=rec0.owner_tenant,
+                    data={"action": "state_change", "reason": "scope_denied",
+                          "required_scope": required, "to": to.value,
+                          "owner_tenant": rec0.owner_tenant,
+                          "attempted_by_tenant": tenant})
+                raise
         with self._lock:
             rec = self.get(key)
             if expected_revision is not None and rec.revision != expected_revision:
@@ -541,6 +635,9 @@ class CapabilityRegistry:
                     rec.evidence_ref = evidence_ref or ""
                 if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE) and approval_ref:
                     rec.approval_ref = approval_ref
+            if src is not to:
+                self._by_state[src.value] -= 1
+                self._by_state[to.value] = self._by_state.get(to.value, 0) + 1
             rec.state = to
             rec.revision += 1
             if to is LifecycleState.ACTIVE:
@@ -561,14 +658,16 @@ class CapabilityRegistry:
         return rec
 
     def disable(self, key: str, *, actor: str = "system", reason: str = "",
-                tenant: str | None = None) -> CapabilityRecord:
+                tenant: str | None = None,
+                scopes: frozenset[str] | None = None) -> CapabilityRecord:
         return self.transition(key, LifecycleState.DISABLED, actor=actor, reason=reason,
-                               tenant=tenant)
+                               tenant=tenant, scopes=scopes)
 
     def revoke(self, key: str, *, actor: str = "system", reason: str = "",
-               tenant: str | None = None) -> CapabilityRecord:
+               tenant: str | None = None,
+               scopes: frozenset[str] | None = None) -> CapabilityRecord:
         return self.transition(key, LifecycleState.REVOKED, actor=actor, reason=reason,
-                               tenant=tenant)
+                               tenant=tenant, scopes=scopes)
 
     def pin(self, capability_id: str, version: str, *, tenant: str | None = None,
             actor: str = "system") -> None:
@@ -633,10 +732,83 @@ class CapabilityRegistry:
         return iter(list(self._records.values()))
 
     def count_by_state(self) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for r in self._records.values():
-            out[r.state.value] = out.get(r.state.value, 0) + 1
-        return out
+        with self._lock:
+            return {k: v for k, v in self._by_state.items() if v}
+
+    def count_visible(self, tenant: str) -> int:
+        """Capabilities visible to ``tenant`` in O(1) (H-003)."""
+        return self._visible_all + self._visible_by_tenant.get(tenant, 0)
+
+    def search_visible(self, tenant: str, **kw: Any) -> tuple[list[CapabilityRecord], int, bool]:
+        # Hold the lock for the bounded scan: iterating _records/_by_tag
+        # while another thread registers raises "dictionary changed size".
+        with self._lock:
+            return self._search_visible_locked(tenant, **kw)
+
+    def _search_visible_locked(self, tenant: str, *, kind: str | None = None, tag: str | None = None,
+                       state: str | None = None, text: str | None = None, offset: int = 0,
+                       limit: int = 50, scan_limit: int = 10_000) -> tuple[list[CapabilityRecord], int, bool]:
+        """Bounded tenant-visible page: (items, total, truncated).
+
+        Work per call is capped at ``scan_limit`` candidates from the
+        smallest available index (tag/kind), never O(registry) (H-003).
+        ``total`` is exact when the scan completes (and O(1) via counters
+        when unfiltered); when the cap cuts the scan, ``truncated`` is True
+        and ``total`` counts only matches seen -- callers must not present
+        it as exact.
+        """
+        if not (kind or tag or state or text):
+            total = self.count_visible(tenant)
+            items: list[CapabilityRecord] = []
+            skipped = 0
+            scanned = 0
+            for key in self._records:
+                if skipped >= offset and len(items) >= limit:
+                    break
+                if scanned >= scan_limit + offset:
+                    return items, total, True  # page incomplete; total stays exact
+                scanned += 1
+                r = self._records[key]
+                if r.tenants is not None and tenant not in r.tenants:
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                items.append(r)
+            return items, total, False
+        pool: Iterable[str]
+        if tag:
+            pool = self._by_tag.get(tag, ())
+        elif kind:
+            try:
+                pool = self._by_kind.get(CapabilityKind(kind), ())
+            except ValueError:
+                raise UAOError(ErrorCategory.INVALID_INPUT, f"unknown kind {kind!r}",
+                               code="invalid_kind", retryable=False) from None
+        else:
+            pool = self._records.keys()
+        items = []
+        total = 0
+        scanned = 0
+        truncated = False
+        for key in pool:
+            if scanned >= scan_limit:
+                truncated = True
+                break
+            scanned += 1
+            r = self._records[key]
+            if r.tenants is not None and tenant not in r.tenants:
+                continue
+            if kind and r.kind.value != kind:
+                continue
+            if state and r.state.value != state:
+                continue
+            if text and text.lower() not in key.lower():
+                continue
+            if total >= offset and len(items) < limit:
+                items.append(r)
+            total += 1
+        return items, total, truncated
 
     def search(self, *, kind: str | None = None, tag: str | None = None, state: str | None = None,
                text: str | None = None, offset: int = 0, limit: int = 50) -> list[CapabilityRecord]:

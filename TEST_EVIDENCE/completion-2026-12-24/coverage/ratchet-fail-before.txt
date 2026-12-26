@@ -1,0 +1,154 @@
+FFFFFF                                                                   [100%]
+=================================== FAILURES ===================================
+_________________ test_update_writes_machine_measured_baseline _________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_writes_machine_mea0')
+
+    def test_update_writes_machine_measured_baseline(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_writes_machine_mea0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+___________________ test_check_passes_at_and_above_baseline ____________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_check_passes_at_and_above0')
+
+    def test_check_passes_at_and_above_baseline(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:67: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_check_passes_at_and_above0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+_________________________ test_check_fails_on_any_drop _________________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_check_fails_on_any_drop0')
+
+    def test_check_fails_on_any_drop(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:78: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_check_fails_on_any_drop0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+____________________ test_update_refuses_to_lower_baseline _____________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_refuses_to_lower_b0')
+
+    def test_update_refuses_to_lower_baseline(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:99: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_refuses_to_lower_b0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+_________________________ test_update_raises_baseline __________________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_raises_baseline0')
+
+    def test_update_raises_baseline(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:115: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_update_raises_baseline0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+____________________________ test_gate_fails_closed ____________________________
+
+tmp_path = PosixPath('<tmp>/bt-before/test_gate_fails_closed0')
+
+    def test_gate_fails_closed(tmp_path):
+>       base = _baseline(tmp_path)
+               ^^^^^^^^^^^^^^^^^^^
+
+tests/test_coverage_ratchet.py:125: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tmp_path = PosixPath('<tmp>/bt-before/test_gate_fails_closed0')
+
+    def _baseline(tmp_path):
+        cov = _coverage(tmp_path, "seed.json")
+        base = tmp_path / "baseline.json"
+        result = _run("update", "--coverage", str(cov), "--baseline", str(base))
+>       assert result.returncode == 0, result.stdout + result.stderr
+E       AssertionError: <hidden_files>/venv/bin/python: can't open file '<hidden_files>/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<hidden_files>/venv/bin/python', '/hom...ao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_ratchet.py': [Errno 2] No such file or directory\n").returncode
+
+tests/test_coverage_ratchet.py:53: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_coverage_ratchet.py::test_update_writes_machine_measured_baseline
+FAILED tests/test_coverage_ratchet.py::test_check_passes_at_and_above_baseline
+FAILED tests/test_coverage_ratchet.py::test_check_fails_on_any_drop - Asserti...
+FAILED tests/test_coverage_ratchet.py::test_update_refuses_to_lower_baseline
+FAILED tests/test_coverage_ratchet.py::test_update_raises_baseline - Assertio...
+FAILED tests/test_coverage_ratchet.py::test_gate_fails_closed - AssertionErro...
+6 failed in 0.28s

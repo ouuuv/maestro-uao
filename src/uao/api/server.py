@@ -9,7 +9,8 @@ GET  /capabilities?kind=&tag=&state=&q=&offset=&limit=
 GET  /capabilities/{key}
 POST /capabilities                {"manifest": {...}}          -> DISCOVERED (external path)
 POST /capabilities/{key}/state    {"to": "DISABLED", "reason": "..."}
-POST /invoke                      {"capability"|"query", "operation", "input", ...}
+POST /invoke                      {"capability"|"query", "operation", "input",
+                                   "approval_id"?, "idempotency_key"?, "timeout"?}
 POST /workflows                   {"plan": {...}, "inputs": {...}, "deadline": s}
 GET  /workflows                   list
 GET  /workflows/{id}              status + tasks
@@ -20,17 +21,36 @@ POST /approvals/{id}              {"grant": true}
 GET  /events?n=100&type=&workflow=
 
 Authentication: if ``UAO_API_TOKENS`` is set
-(``token:actor:tenant,token2:actor2:tenant2``) every request must carry
-``Authorization: Bearer <token>``; the actor and tenant identities are
+(``token:actor:tenant:scope+scope,...``) every request must carry
+``Authorization: Bearer <token>``; the actor, tenant and role scopes are
 derived from the token, never from the request body. A body ``tenant``
 naming a different tenant than the token's is refused 403 on /invoke and
 /workflows; omitting it acts on the token's tenant. Every token entry must
-be exactly three non-empty parts -- a malformed entry refuses startup
-instead of being silently dropped, and there is no wildcard/cross-tenant
-token. Binding a non-loopback host without tokens refuses to start (fail
-closed, C-001) unless ``allow_anonymous=True`` is passed explicitly;
-loopback without tokens starts with a warning, actor ``"local"`` and the
-single tenant ``"default"``.
+be exactly four non-empty parts -- a malformed entry (including the old
+three-part form, an unknown/duplicate scope, or ``*``/``admin``) refuses
+startup instead of being silently dropped, and there is no
+wildcard/cross-tenant token and no admin scope. Binding a non-loopback
+host without tokens refuses to start (fail closed, C-001) unless
+``allow_anonymous=True`` is passed explicitly; loopback without tokens
+starts with a warning, actor ``"local"`` and the single tenant
+``"default"``.
+
+Role scopes (A238-C-003, ADR-0032): every route except ``/health`` maps
+to exactly one scope -- ``read`` (capability/workflow/approval/event
+reads), ``invoke`` (``/invoke``, workflow submit/cancel/resume),
+``capability:write`` (register, disable/revoke), ``capability:activate``
+(upward lifecycle transitions), ``approval:decide`` and ``stats:read``
+(``/stats``, ``/metrics``). A token missing the route's scope gets 403
+with a ``security.scope_denied`` audit event and no state change; the
+core re-checks scopes at registration, transition, approval decision,
+invoke and submit. Registration by token also enforces the protocol
+risk floor (execution ``high``, gated network ``medium``, ``unassessed``
+not registrable), so approval cannot be evaded by self-declared risk.
+Granting/rotating scopes is the deployment operator's job (edit the
+token config, restart; rotate by adding then removing an entry) -- there
+is no grant API and no cross-tenant administrator. Declared residual:
+the anonymous loopback principal ``local`` carries every scope under
+the ق-2(ب) model, so C-003 closes in token mode, not absolutely.
 
 Token expiry and rotation (F-005): an entry may carry an optional
 ``;exp=<unix-seconds>`` suffix (``token:actor:tenant;exp=1893456000``);
@@ -59,7 +79,25 @@ Read/control paths after creation are tenant-filtered (A23-H-003): workflow
 lists, events and pending approvals show only the token tenant's, and a
 workflow or approval id belonging to another tenant answers 404 -- never
 403 -- so its existence is not revealed; resume checks the tenant before
-resuming. Capabilities are a shared catalog: entries whose manifest
+resuming.
+
+High-risk ``/invoke`` approval (A200-M-01): the first call answers
+``needs_approval`` with the server-issued ``approval_id`` in provenance;
+after a different actor grants it via ``POST /approvals/{id}`` (default
+grant TTL 3600s), the requester echoes the identical request with
+``"approval_id": "<that id>"`` in the body and the grant is consumed
+exactly once. The grant is bound to the token's tenant and actor,
+capability@version, operation and the canonical request digest, so the
+handle alone is not a bearer token: another actor, another tenant, or an
+altered request is refused with a ``failed`` envelope carrying an
+``approval_*`` code (HTTP 200, like other invoke outcomes; a cross-tenant
+handle answers exactly as an unknown one). A retry presenting no handle
+never consumes a grant -- it answers ``needs_approval`` with the standing
+handle and creates no new pending approval. Presenting a handle for a
+call that needs no approval is refused explicitly, never ignored and
+executed. ``task_id`` in the body is not accepted as an approval scope
+(it cannot consume a grant); only the server-issued handle can. A
+malformed ``approval_id`` (non-string, wrong shape, over-long) is 400. Capabilities are a shared catalog: entries whose manifest
 ``permissions.tenants`` restricts them to other tenants are hidden (404 by
 key). ``/stats`` counts attributable to a tenant (workflows, pending
 approvals, visible capabilities) are tenant-scoped, while pool/inflight/
@@ -144,8 +182,10 @@ import time
 import urllib.parse
 from typing import Any, Callable, Iterable
 
-from ..core.orchestrator import Orchestrator
+from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
 from ..core.registry import Query
+from ..core.scopes import (ALL_SCOPES, APPROVAL_DECIDE, CAPABILITY_ACTIVATE,
+                           CAPABILITY_WRITE, INVOKE, READ, STATS_READ)
 from ..core.types import LifecycleState, UAOError
 
 MAX_BODY = 8 * 1024 * 1024
@@ -158,6 +198,90 @@ _SINGLETON_HEADERS = frozenset({
     "origin", "sec-fetch-site", "idempotency-key", "content-type", "expect",
 })
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+#: Route -> required scope (C-003). Every documented route except
+#: /health appears exactly once; the completeness guard in
+#: tests/security/test_api_scopes.py pins this against the endpoint
+#: list above, so a new route without a scope fails the suite.
+ROUTE_SCOPES: dict[tuple[str, str], str] = {
+    ("GET", "/stats"): STATS_READ,
+    ("GET", "/metrics"): STATS_READ,
+    ("GET", "/capabilities"): READ,
+    ("GET", "/capabilities/{key}"): READ,
+    ("POST", "/capabilities"): CAPABILITY_WRITE,
+    ("POST", "/capabilities/{key}/state"): CAPABILITY_ACTIVATE,  # or write, by target state
+    ("POST", "/invoke"): INVOKE,
+    ("POST", "/workflows"): INVOKE,
+    ("GET", "/workflows"): READ,
+    ("GET", "/workflows/{id}"): READ,
+    ("POST", "/workflows/{id}/cancel"): INVOKE,
+    ("POST", "/workflows/{id}/resume"): INVOKE,
+    ("GET", "/approvals"): READ,
+    ("POST", "/approvals/{id}"): APPROVAL_DECIDE,
+    ("GET", "/events"): READ,
+}
+
+_DOWNWARD_STATES = frozenset({"DISABLED", "REVOKED", "QUARANTINED",
+                              "REJECTED", "DEPRECATED", "ARCHIVED"})
+
+
+def required_scope(method: str, parts: list[str],
+                   data: dict[str, Any] | None = None) -> str | None:
+    """The scope a route requires, or None for /health and unknown
+    routes (which answer 404 as before, after authentication).
+
+    The state route's scope depends on the target state: downward/safety
+    transitions take ``capability:write`` (turning a capability off must
+    not wait for an activator), upward ones ``capability:activate``. An
+    unparseable target state maps to None so the handler answers its
+    usual 400 instead of a scope refusal masking the bad input.
+    """
+    if parts == ["stats"] or parts == ["metrics"]:
+        return STATS_READ
+    if parts == ["capabilities"]:
+        return READ if method == "GET" else CAPABILITY_WRITE
+    if len(parts) == 2 and parts[0] == "capabilities":
+        return READ
+    if len(parts) == 3 and parts[0] == "capabilities" and parts[2] == "state":
+        to = (data or {}).get("to")
+        if to in _DOWNWARD_STATES:
+            return CAPABILITY_WRITE
+        if to in {st.value for st in LifecycleState}:
+            return CAPABILITY_ACTIVATE
+        return None
+    if parts == ["invoke"]:
+        return INVOKE
+    if parts == ["workflows"]:
+        return INVOKE if method == "POST" else READ
+    if len(parts) == 2 and parts[0] == "workflows":
+        return READ
+    if len(parts) == 3 and parts[0] == "workflows" and parts[2] in ("cancel", "resume"):
+        return INVOKE
+    if parts == ["approvals"]:
+        return READ
+    if len(parts) == 2 and parts[0] == "approvals":
+        return APPROVAL_DECIDE
+    if parts == ["events"]:
+        return READ
+    return None
+
+
+def _core_gated(method: str, parts: list[str]) -> bool:
+    """Routes whose scope the core enforces after the ownership/tenant
+    hiding check (state transitions, approval decisions), so another
+    tenant's or a hidden id still answers 404 as a missing one."""
+    return (len(parts) == 3 and parts[0] == "capabilities"
+            and parts[2] == "state") or (
+            len(parts) == 2 and parts[0] == "approvals" and method == "POST")
+
+
+class Principal:
+    """Actor, tenant and role scopes bound to one bearer token."""
+
+    __slots__ = ("actor", "tenant", "scopes")
+
+    def __init__(self, actor: str, tenant: str, scopes: frozenset[str]):
+        self.actor, self.tenant, self.scopes = actor, tenant, scopes
 
 
 def _is_loopback(host: str) -> bool:
@@ -237,32 +361,49 @@ def _parse_token_entry(entry: str) -> tuple[str, int | None]:
     return head, exp
 
 
-def _parse_token_entries(entries: Iterable[str]) -> dict[str, tuple[str, str, int | None]]:
-    """{token: (actor, tenant, expires_at | None)}; malformed refuses.
+def _parse_token_entries(
+        entries: Iterable[str]) -> dict[str, tuple[Principal, int | None]]:
+    """{token: (Principal, expires_at | None)}; malformed refuses.
 
-    Multiple entries may share one actor:tenant (rotation overlap); one
-    token value may appear only once, whatever its expiry.
+    Entries are ``token:actor:tenant:scope+scope`` (ADR-0032), optionally
+    suffixed ``;exp=<unix-seconds>`` (F-005). Multiple entries may share
+    one actor:tenant (rotation overlap); one token value may appear only
+    once, whatever its expiry.
     """
-    tokens: dict[str, tuple[str, str, int | None]] = {}
+    tokens: dict[str, tuple[Principal, int | None]] = {}
     for entry in entries:
         head, exp = _parse_token_entry(entry)
-        parts = head.split(":")
-        if len(parts) != 3 or not all(parts) or parts[2] == "*":
+        # Exactly four parts: capability scopes contain ':' themselves
+        # (capability:write), so the scope field is everything after the
+        # third colon, '+'-joined. Split only the first three.
+        fields = head.split(":", 3)
+        if len(fields) != 4 or not all(fields) or fields[2] == "*":
             raise ValueError(
                 "invalid API token entry: expected exactly "
-                "'token:actor:tenant' with three non-empty parts and no "
-                "wildcard tenant, optionally suffixed "
-                "';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...)")
-        token, actor, tenant = parts
+                "'token:actor:tenant:scope+scope' with four non-empty "
+                "parts and no wildcard tenant, optionally suffixed "
+                "';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...); "
+                "the old three-part form is refused")
+        token, actor, tenant, scope_field = fields
+        scopes = scope_field.split("+")
+        if (not all(scopes) or len(set(scopes)) != len(scopes)
+                or not set(scopes) <= ALL_SCOPES):
+            raise ValueError(
+                "invalid API token scopes: expected '+'-joined scopes "
+                f"from {sorted(ALL_SCOPES)} with no duplicates and no "
+                "'*'/admin wildcard in "
+                "'token:actor:tenant:scope+scope' "
+                "(UAO_API_TOKENS / tokens=...)")
         if token in tokens:
             raise ValueError(
                 "duplicate API token entry: expected one "
-                "'token:actor:tenant' entry per token")
-        tokens[token] = (actor, tenant, exp)
+                "'token:actor:tenant:scope+scope' entry per token")
+        tokens[token] = (Principal(actor, tenant, frozenset(scopes)), exp)
     return tokens
 
 
-def _read_token_file(path: str) -> dict[str, tuple[str, str, int | None]]:
+def _read_token_file(
+        path: str) -> dict[str, tuple[Principal, int | None]]:
     """Parse a tokens file: one entry per line, or comma-separated.
 
     Blank lines are ignored; there is no comment syntax (a '#' line is a
@@ -380,7 +521,7 @@ class APIServer:
         # Token mode is a configuration fact, not "some token is currently
         # unexpired": an all-expired set must never degrade to anonymous.
         self._token_mode = bool(self.tokens)
-        expired = sum(1 for _, _, exp in self.tokens.values()
+        expired = sum(1 for _, exp in self.tokens.values()
                       if exp is not None and self._clock() >= exp)
         if expired:
             logging.getLogger("uao.api").warning(
@@ -668,35 +809,36 @@ class APIServer:
             len(fresh), "y" if len(fresh) == 1 else "ies")
 
     def _authenticate(self, headers: dict[str, str],
-                      ) -> tuple[tuple[str, str] | None, str | None]:
-        """((actor, tenant), None) or (None, audit reason).
+                      ) -> tuple[Principal | None, str | None]:
+        """(Principal, None) or (None, audit reason).
 
         Loopback without configured tokens is the single local principal
-        on tenant "default". An expired token fails with reason
+        on tenant "default" carrying every scope (declared ق-2(ب)
+        residual, ADR-0032). An expired token fails with reason
         ``token_expired`` for the audit log only; the HTTP response is
         the same 401 as an unknown token.
         """
         self._reload_tokens_if_changed()
         if not self._token_mode:
-            return ("local", "default"), None
+            return Principal("local", "default", ALL_SCOPES), None
         auth = headers.get("authorization", "")
         if not auth.startswith("Bearer "):
             return None, "unauthorized"
         presented = auth[7:].encode()
         now = self._clock()
-        matched: tuple[str, str] | None = None
+        matched: Principal | None = None
         expired_match = False
-        for token, (actor, tenant, exp) in self.tokens.items():
+        for token, (principal, exp) in self.tokens.items():
             if hmac.compare_digest(presented, token.encode()):
                 if exp is None or now < exp:
-                    matched = (actor, tenant)
+                    matched = principal
                 else:
                     expired_match = True
         if matched is not None:
             return matched, None
         return None, "token_expired" if expired_match else "unauthorized"
 
-    def _principal(self, headers: dict[str, str]) -> tuple[str, str] | None:
+    def _principal(self, headers: dict[str, str]) -> Principal | None:
         return self._authenticate(headers)[0]
 
     # ------------------------------------------------------------------- CSRF
@@ -795,7 +937,7 @@ class APIServer:
             self._audit(auth_reason or "unauthorized", 401, method, target,
                         peer=peer)
             return 401, {"error": "unauthorized"}, "application/json"
-        actor, tenant = principal
+        actor, tenant, scopes = principal.actor, principal.tenant, principal.scopes
 
         def _reject_constant(_name: str) -> Any:
             raise ValueError("non-finite JSON constant")
@@ -836,6 +978,26 @@ class APIServer:
                 return 400, {"error": f"{field} must be a positive finite number"}, \
                     "application/json"
         o = self.orch
+        required = required_scope(method, parts, data)
+        # State and approval-decide routes enforce their scope in the core
+        # after the ownership/tenant hiding check, so another tenant's or
+        # a hidden id still answers 404 exactly as a missing one instead
+        # of a scope refusal (hiding before scope). Every other route is
+        # gated here, before the handler, with no state change.
+        core_gated = _core_gated(method, parts)
+        if required is not None and not core_gated and required not in scopes:
+            try:
+                o.events.emit(
+                    "security.scope_denied", "uao.api",
+                    urllib.parse.urlsplit(target).path[:200],
+                    tenant=tenant, actor=actor,
+                    data={"action": "route", "required_scope": required,
+                          "method": method, "peer": peer})
+            except Exception:  # auditing must never mask the refusal
+                logging.getLogger("uao.api").exception(
+                    "audit emit failed for scope_denied")
+            return 403, {"error": "missing required scope",
+                         "scope": required}, "application/json"
         try:
             if parts == ["metrics"]:
                 return 200, o.metrics.prometheus(), "text/plain; version=0.0.4"
@@ -844,25 +1006,28 @@ class APIServer:
                 st["workflows"] = sum(1 for r in o.runs() if r.tenant == tenant)
                 st["pending_approvals"] = sum(
                     1 for a in o.policy.approvals("PENDING") if a.tenant == tenant)
-                st["capabilities"] = sum(
-                    1 for r in o.registry.search(limit=max(len(o.registry), 1))
-                    if r.tenants is None or tenant in r.tenants)
+                st["capabilities"] = o.registry.count_visible(tenant)  # O(1), H-003
                 return 200, st, "application/json"
             if parts and parts[0] == "capabilities":
                 if len(parts) == 1 and method == "GET":
-                    recs = o.registry.search(kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
-                                             text=qs.get("q"), offset=0,
-                                             limit=max(len(o.registry), 1))
-                    visible = [r for r in recs if r.tenants is None or tenant in r.tenants]
-                    offset = int(qs.get("offset", 0))
-                    limit = min(int(qs.get("limit", 50)), 1000)
-                    return 200, {"items": [r.to_dict() for r in visible[offset:offset + limit]],
-                                 "total": len(visible)}, "application/json"
+                    try:
+                        offset = int(qs.get("offset", 0))
+                        limit = min(int(qs.get("limit", 50)), 1000)
+                    except ValueError:
+                        return 400, {"error": "offset/limit must be integers"}, "application/json"
+                    if offset < 0 or limit < 0 or offset > 10_000:
+                        return 400, {"error": "offset must be 0..10000, limit >= 0"}, "application/json"
+                    # Bounded scan (H-003): never materialize the whole registry.
+                    visible, total, truncated = o.registry.search_visible(
+                        tenant, kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
+                        text=qs.get("q"), offset=offset, limit=limit)
+                    return 200, {"items": [r.to_dict() for r in visible], "total": total,
+                                 "truncated": truncated}, "application/json"
                 if len(parts) == 1 and method == "POST":
                     # Lifecycle owner is the token's tenant, never a
                     # manifest/body-declared owner (A238-C-002).
                     rec = o.registry.register(data["manifest"], actor=actor,
-                                              owner_tenant=tenant)
+                                              owner_tenant=tenant, scopes=scopes)
                     return 201, rec.to_dict(), "application/json"
                 if len(parts) == 2 and method == "GET":
                     rec = o.registry.get(parts[1])
@@ -871,7 +1036,7 @@ class APIServer:
                     return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json"
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
-                                                tenant=tenant,
+                                                tenant=tenant, scopes=scopes,
                                                 reason=data.get("reason", ""),
                                                 expected_revision=data.get("expected_revision"),
                                                 evidence_ref=data.get("evidence_ref"),
@@ -890,11 +1055,19 @@ class APIServer:
                     self._audit("idempotency_key_mismatch", 400, method, target,
                                 tenant=tenant, actor=actor, peer=peer)
                     return 400, {"error": "conflicting idempotency keys"}, "application/json"
+                if "approval_id" in data and (not isinstance(data["approval_id"], str)
+                                              or not APPROVAL_ID_RE.match(data["approval_id"])):
+                    self._audit("invalid_approval_id", 400, method, target,
+                                tenant=tenant, actor=actor, peer=peer)
+                    return 400, {"error": "approval_id must be a server-issued "
+                                          "approval handle"}, "application/json"
                 q = Query(**data["query"]) if data.get("query") else None
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=tenant, actor=actor,
                                      idempotency_key=body_key or header_key,
-                                     timeout=data.get("timeout"), actor_id=actor)
+                                     timeout=data.get("timeout"), actor_id=actor,
+                                     scopes=scopes,
+                                     approval_id=data.get("approval_id"))
                 return 200, env.to_dict(), "application/json"
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
@@ -904,7 +1077,8 @@ class APIServer:
                         return 403, {"error": "tenant is bound to the API token; "
                                               "cross-tenant access denied"}, "application/json"
                     run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=tenant,
-                                         actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"))
+                                         actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"),
+                                         scopes=scopes)
                     if data.get("wait"):
                         await run.done.wait()
                     return 202, run.to_dict(include_plan=False), "application/json"
@@ -943,12 +1117,13 @@ class APIServer:
                     approval = None
                 if approval is None or approval.tenant != tenant:
                     return 404, {"error": "approval not found"}, "application/json"
-                o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600))
+                o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600),
+                          scopes=scopes)
                 return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
             if parts == ["events"]:
                 n = min(int(qs.get("n", 100)), 5000)
                 evs = []
-                for e in reversed(list(o.events)):
+                for e in o.events.iter_reverse():
                     if e.tenant != tenant:
                         continue
                     if qs.get("type") and not e.type.startswith(qs["type"]):

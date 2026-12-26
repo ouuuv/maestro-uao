@@ -13,8 +13,6 @@ import hmac
 import json
 import os
 import time
-import urllib.error
-import urllib.request
 import uuid
 from typing import Any, Callable
 
@@ -38,19 +36,19 @@ def resolve_secret(ref: str | None) -> bytes | None:
     raise ValueError("unsupported secret reference (use env:NAME)")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):  # redirects could bypass the SSRF guard
-        return None
+def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float = 3.0,
+               pinned: list[str] | None = None) -> int:
+    """Default poster: connect only to IPs guard_url already checked.
 
-
-def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float = 3.0) -> int:
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.status
-    except urllib.error.HTTPError as e:
-        return e.code
+    The previous urllib poster re-resolved DNS at send time, so a rebinding
+    answer could swap a public address for a private one between the guard
+    check and the connect (A1109 webhook pinning).  ``pinned`` is required:
+    there is no unpinned send path.
+    """
+    if not pinned:
+        raise ValueError("webhook send requires guard_url-pinned IPs")
+    from ..adapters.http import pinned_http_post
+    return pinned_http_post(url, body, headers, pinned, timeout=timeout)
 
 
 class Relay:
@@ -95,11 +93,21 @@ class Relay:
                 err = None
                 try:
                     from ..adapters.http import guard_url
-                    guard_url(s["url"], {"allow_private": self.allow_private})  # re-check at send time (DNS rebinding)
+                    pinned = guard_url(s["url"], {"allow_private": self.allow_private})
                     secret = resolve_secret(s["secret_ref"])
                     if secret:
                         headers["X-UAO-Signature"] = sign(secret, body, ts)
-                    code = self.poster(s["url"], body, headers)
+                    # Operator-injected posters with the old 3-arg shape
+                    # (test doubles / custom transports) still only receive
+                    # the URL after the guard passed; the default poster is
+                    # the pinned production path.  Signature inspection, not
+                    # a TypeError catch, so a failure inside a pinned send
+                    # can never fall back to an unpinned resend.
+                    import inspect
+                    if "pinned" in inspect.signature(self.poster).parameters:
+                        code = self.poster(s["url"], body, headers, pinned=pinned)
+                    else:
+                        code = self.poster(s["url"], body, headers)
                     ok = 200 <= code < 300
                     if not ok:
                         err = f"HTTP {code}"

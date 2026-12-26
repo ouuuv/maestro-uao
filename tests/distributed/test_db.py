@@ -7,6 +7,14 @@ from uao.distributed.db import Database
 from uao.distributed.migrations import MIGRATIONS, current_version, migrate
 
 
+def _pg_raise_errors():
+    try:
+        from psycopg import errors
+    except ImportError:
+        return ()
+    return (errors.RaiseException,)
+
+
 def test_migrations_idempotent_and_versioned(dsn):
     db = Database(dsn)
     first = migrate(db, partitions=8)
@@ -28,10 +36,11 @@ def test_audit_chain_append_only(dsn):
     assert v == {"ok": True, "records": 5, "broken_at": None}
     row = db.query_one("SELECT detail FROM audit ORDER BY seq LIMIT 1")
     assert "sk-abcdef" not in row["detail"] and "REDACTED" in row["detail"]
-    with pytest.raises(Exception):
+    # append-only trigger: sqlite RAISE(ABORT) / PG RAISE EXCEPTION, nothing broader
+    with pytest.raises((sqlite3.IntegrityError, *_pg_raise_errors())):
         with db.tx() as c:
             c.execute("UPDATE audit SET actor='evil' WHERE seq=1")
-    with pytest.raises(Exception):
+    with pytest.raises((sqlite3.IntegrityError, *_pg_raise_errors())):
         with db.tx() as c:
             c.execute("DELETE FROM audit")
     assert audit.verify(db)["ok"]
@@ -101,7 +110,7 @@ def _rewind_to_v2(db):
         c.execute("DROP INDEX IF EXISTS ix_artifacts_task")
         c.execute("ALTER TABLE artifacts DROP COLUMN created_by")
         c.execute("ALTER TABLE artifacts DROP COLUMN provenance")
-        c.execute("DELETE FROM schema_migrations WHERE version=3")
+        c.execute("DELETE FROM schema_migrations WHERE version>=3")
 
 
 def test_migration_v3_upgrade_from_v2(dsn):
@@ -110,8 +119,9 @@ def test_migration_v3_upgrade_from_v2(dsn):
     _rewind_to_v2(db)
     assert current_version(db) == 2
     assert not {"created_by", "provenance"} & _artifact_columns(db)
-    assert migrate(db, partitions=2) == [3]
-    assert current_version(db) == 3
+    # V4 (person registry) rides along idempotently on the way back up.
+    assert migrate(db, partitions=2) == [3, 4]
+    assert current_version(db) == 4
     assert {"created_by", "provenance"} <= _artifact_columns(db)
     assert migrate(db, partitions=2) == []
 

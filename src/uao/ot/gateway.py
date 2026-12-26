@@ -203,7 +203,7 @@ class OTGateway:
         try:
             return {t: self._read_tag(device, t) for t in names}
         except (OSError, ConnectionError, ModbusError) as e:
-            raise HandlerError(f"device_unavailable: {device}: {type(e).__name__}", category="unavailable")
+            raise HandlerError(f"device_unavailable: {device}: {type(e).__name__}", category="unavailable") from None
 
     def _write_raw(self, device: str, tag: str, value: Any) -> None:
         spec = self._tag(device, tag)
@@ -302,7 +302,7 @@ class OTGateway:
                                      lease_epoch=int(task["lease_epoch"]), capability="ot.write", payload=inp,
                                      node_id=self.worker.node_id if self.worker else None, site=self.site)
             except grants.GrantError as e:
-                raise Refused("grant_" + e.code, str(e))
+                raise Refused("grant_" + e.code, str(e)) from None
             gkey = f"{body['task_id']}:{body['lease_epoch']}:{body['approval_id']}"
             if gkey in self.used_grants:
                 raise Refused("grant_replay", "grant already used")
@@ -319,7 +319,7 @@ class OTGateway:
                 except (OSError, ConnectionError, ModbusError) as e:
                     self.journal("write.failed", **base, error=type(e).__name__)
                     raise HandlerError(f"device_error: {type(e).__name__}: {e}", category="unavailable",
-                                       retryable=False)
+                                       retryable=False) from None
             ok = (readback == value) if isinstance(value, bool) else abs(float(readback) - float(value)) < 1e-6 + \
                 1.0 / float(self._tag(device, tag).get("scale", 1))
             self.journal("write.applied" if ok else "write.readback_mismatch", **base, readback=readback)

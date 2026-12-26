@@ -10,6 +10,21 @@ version, not a tagged release. The two lists below state what the current
 0.1.0 tree does and does not prove, so the number cannot be read as more
 than it is.
 
+## Breaking changes (unreleased, pending first tag)
+
+- **VirtualAgent persisted state: abandoned, not migrated** (owner
+  decision 2026-12-26, xuuux-voox decision 4; PR #60, A1109 H-001).
+  Tenant isolation moved persisted VirtualAgent state from the
+  pre-isolation `actor:{type_key}` namespace to the tenant-bound
+  `actor:v2:{len}:{tenant}:{len}:{type_key}` namespace. State written
+  under the old namespace has no provable tenant attribution -- reading
+  it back for any tenant would re-open the cross-tenant leak H-001
+  closed -- so it is **never read back and no migration is provided**:
+  on upgrade, virtual agents start from fresh state. Operators who need
+  old state must extract it before upgrading, under their own tenant
+  attribution judgement; the old records are left in the store
+  untouched (not deleted) by this change.
+
 ## What 0.1.0 proves (with reproduction)
 
 - A universal-coordinator identity decided by the owner on 2026-12-24
@@ -36,8 +51,10 @@ than it is.
   malformed/empty/deleted replacement keeps the last good set, never
   anonymous access. Covered by
   `tests/security/test_kernel_token_expiry_rotation.py`.
-- Tenant-bound API tokens (`token:actor:tenant`) with tenant filtering on
-  write, read/control and execution paths, and classified, contained
+- Tenant- and scope-bound API tokens
+  (`token:actor:tenant:scope+scope`, ADR-0032) with tenant filtering on
+  write, read/control and execution paths, per-route role scopes, a
+  protocol risk floor at token registration, and classified, contained
   failures with a hash-chained event log (HMAC-SHA256 when
   `UAO_EVENT_HMAC_KEY` is set; without a key it detects naive tampering
   only).

@@ -116,7 +116,7 @@ def test_event_log_hash_chain_detects_tampering():
 
 def test_event_log_bounded_and_idempotent():
     log = EventLog(retention=10)
-    for i in range(100):
+    for _i in range(100):
         log.emit("x", "t", "s")
     assert len(log) == 10 and log.seq == 100
     ev = log.tail(1)[0]

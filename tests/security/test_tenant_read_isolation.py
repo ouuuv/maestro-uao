@@ -16,7 +16,7 @@ import urllib.request
 from uao import Orchestrator, quick_manifest
 from uao.api import APIServer
 
-TOKENS = ["tok-a:alice:tenant-a", "tok-a2:carol:tenant-a", "tok-b:bob:tenant-b"]
+TOKENS = ["tok-a:alice:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-a2:carol:tenant-a:read+invoke+capability:write+capability:activate+approval:decide+stats:read", "tok-b:bob:tenant-b:read+invoke+capability:write+capability:activate+approval:decide+stats:read"]
 
 
 def _call(base, method, path, body=None, token=None):

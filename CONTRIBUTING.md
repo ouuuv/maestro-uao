@@ -24,6 +24,9 @@ pytest -q                               # unit/contract/integration/distributed 
 UAO_TEST_PG_DSN=postgresql://... pytest -q   # same suites against PostgreSQL
 python tools/roadmap.py check
 python tools/traceability.py check
+python tools/status_log.py check
+ruff check src tests tools benchmarks examples   # rules/version pinned in pyproject.toml
+PYTHONPATH=src coverage run -m pytest -q -rs && coverage report && coverage json -o coverage.json && python tools/coverage_ratchet.py check   # full suite only; ratchet floors in tools/coverage_baseline.json, never decrease (update only raises them)
 ```
 
 ## Security

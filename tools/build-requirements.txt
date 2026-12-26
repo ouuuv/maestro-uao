@@ -1,0 +1,13 @@
+# Pinned build backend for reproducible release builds (owner gate before
+# any tag: pin the backend version and verify hashes, or build offline).
+# Install with: pip install --require-hashes -r tools/build-requirements.txt
+# Hashes are the PyPI artifacts (wheel + sdist) for setuptools 68.1.2
+# and wheel 0.45.1 (setuptools 68 needs it for bdist_wheel),
+# verified by download 2026-12-26. pyproject.toml [build-system] must pin
+# the same version; tests/test_completion_release.py enforces the match.
+setuptools==68.1.2 \
+    --hash=sha256:3d8083eed2d13afc9426f227b24fd1659489ec107c0e86cec2ffdde5c92e790b \
+    --hash=sha256:3d4dfa6d95f1b101d695a6160a7626e15583af71a5f52176efa5d39a054d475d
+wheel==0.45.1 \
+    --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248 \
+    --hash=sha256:661e1abd9198507b1409a20c02106d9670b2576e916d58f520316666abca6729

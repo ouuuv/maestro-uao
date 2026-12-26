@@ -4,7 +4,7 @@ Owner decision 2026-12-26 (xuuux-voox, decision 3): implement ``expires_at``
 and rotation of kernel ``UAO_API_TOKENS`` without downtime; no deferral.
 
 Format: the existing ``token:actor:tenant`` entry gains an optional
-``;exp=<unix-seconds>`` suffix, e.g. ``tok:alice:acme;exp=1893456000``.
+``;exp=<unix-seconds>`` suffix, e.g. ``tok:alice:acme:stats:read+invoke;exp=1893456000``.
 The suffix is stripped before the colon split, so the same suffix composes
 with the PR #59 scoped form ``token:actor:tenant:scope+scope;exp=...``
 (scopes contain ':' themselves; ';' never appears in a scope name).
@@ -70,10 +70,10 @@ def _stats(base, token):
 async def test_expired_token_is_401_and_boundary_is_expired():
     clock = [NOW]
     orch, srv, base = await _serve(clock, tokens=[
-        f"tok-live:alice:acme;exp={NOW + 60}",
-        f"tok-dead:alice:acme;exp={NOW - 1}",
-        f"tok-edge:alice:acme;exp={NOW}",          # now == exp: expired
-        "tok-forever:bob:acme",                     # legacy: no expiry
+        f"tok-live:alice:acme:stats:read+invoke;exp={NOW + 60}",
+        f"tok-dead:alice:acme:stats:read+invoke;exp={NOW - 1}",
+        f"tok-edge:alice:acme:stats:read+invoke;exp={NOW}",          # now == exp: expired
+        "tok-forever:bob:acme:stats:read+invoke",                     # legacy: no expiry
     ])
     try:
         assert (await _stats(base, "tok-live"))[0] == 200
@@ -100,7 +100,7 @@ async def test_expired_token_is_401_and_boundary_is_expired():
 async def test_all_expired_is_not_anonymous_local():
     clock = [NOW]
     orch, srv, base = await _serve(
-        clock, tokens=[f"tok-dead:alice:acme;exp={NOW - 1}"])
+        clock, tokens=[f"tok-dead:alice:acme:stats:read+invoke;exp={NOW - 1}"])
     try:
         # Loopback + configured-but-expired tokens: never actor 'local'.
         assert (await _stats(base, None))[0] == 401
@@ -119,8 +119,8 @@ async def test_all_expired_is_not_anonymous_local():
 async def test_overlap_rotation_old_and_new_coexist():
     clock = [NOW]
     orch, srv, base = await _serve(clock, tokens=[
-        f"tok-old:alice:acme;exp={NOW + 100}",
-        f"tok-new:alice:acme;exp={NOW + 10_000}",
+        f"tok-old:alice:acme:stats:read+invoke;exp={NOW + 100}",
+        f"tok-new:alice:acme:stats:read+invoke;exp={NOW + 10_000}",
     ])
     try:
         assert (await _stats(base, "tok-old"))[0] == 200
@@ -134,21 +134,21 @@ async def test_overlap_rotation_old_and_new_coexist():
 
 # ------------------------------------------------------------- hostile format
 @pytest.mark.parametrize("entry", [
-    "tok:alice:acme;exp=abc",
-    "tok:alice:acme;exp=",
-    "tok:alice:acme;exp=-5",
-    "tok:alice:acme;exp=0",
-    "tok:alice:acme;exp=1.5",
-    "tok:alice:acme;exp=+1893456000",
-    "tok:alice:acme;exp= 1893456000",
-    "tok:alice:acme;exp=1893456000 ",          # trailing space: not trimmed
-    "tok:alice:acme;exp=99999999999999999999",  # beyond sane epoch range
-    "tok:alice:acme;foo=1893456000",            # unknown parameter
-    "tok:alice:acme;exp=1893456000;exp=1893456001",  # duplicate parameter
-    "tok:alice:acme;",                          # empty suffix
-    "to;k:alice:acme",                          # ';' inside the token part
+    "tok:alice:acme:stats:read+invoke;exp=abc",
+    "tok:alice:acme:stats:read+invoke;exp=",
+    "tok:alice:acme:stats:read+invoke;exp=-5",
+    "tok:alice:acme:stats:read+invoke;exp=0",
+    "tok:alice:acme:stats:read+invoke;exp=1.5",
+    "tok:alice:acme:stats:read+invoke;exp=+1893456000",
+    "tok:alice:acme:stats:read+invoke;exp= 1893456000",
+    "tok:alice:acme:stats:read+invoke;exp=1893456000 ",          # trailing space: not trimmed
+    "tok:alice:acme:stats:read+invoke;exp=99999999999999999999",  # beyond sane epoch range
+    "tok:alice:acme:stats:read+invoke;foo=1893456000",            # unknown parameter
+    "tok:alice:acme:stats:read+invoke;exp=1893456000;exp=1893456001",  # duplicate parameter
+    "tok:alice:acme:stats:read+invoke;",                          # empty suffix
+    "to;k:alice:acme:stats:read+invoke",                          # ';' inside the token part
     ";exp=1893456000",                          # suffix with no entry
-    "tok:alice:acme;EXP=1893456000",            # case-sensitive key
+    "tok:alice:acme:stats:read+invoke;EXP=1893456000",            # case-sensitive key
 ])
 def test_malformed_expiry_refuses_startup(entry):
     with pytest.raises(ValueError):
@@ -158,8 +158,8 @@ def test_malformed_expiry_refuses_startup(entry):
 def test_duplicate_token_with_different_expiry_refuses_startup():
     with pytest.raises(ValueError):
         APIServer(Orchestrator(), port=0, tokens=[
-            f"tok:alice:acme;exp={NOW + 100}",
-            f"tok:alice:acme;exp={NOW + 200}"])
+            f"tok:alice:acme:stats:read+invoke;exp={NOW + 100}",
+            f"tok:alice:acme:stats:read+invoke;exp={NOW + 200}"])
 
 
 def test_suffix_composes_with_pr59_scoped_form():
@@ -169,14 +169,15 @@ def test_suffix_composes_with_pr59_scoped_form():
         "tok:alice:acme:capability:write+invoke;exp=1893456000")
     assert entry == "tok:alice:acme:capability:write+invoke"
     assert exp == 1893456000
-    assert _parse_token_entry("tok:alice:acme") == ("tok:alice:acme", None)
+    assert _parse_token_entry("tok:alice:acme:stats:read+invoke") == ("tok:alice:acme:stats:read+invoke", None)
 
 
 def test_env_tokens_with_expiry(monkeypatch):
-    monkeypatch.setenv("UAO_API_TOKENS", f"tok:alice:acme;exp={NOW + 60}")
+    monkeypatch.setenv("UAO_API_TOKENS", f"tok:alice:acme:stats:read+invoke;exp={NOW + 60}")
     monkeypatch.delenv("UAO_API_TOKENS_FILE", raising=False)
     srv = APIServer(Orchestrator(), port=0, clock=lambda: NOW)
-    assert srv._principal({"authorization": "Bearer tok"}) == ("alice", "acme")
+    p = srv._principal({"authorization": "Bearer tok"})
+    assert (p.actor, p.tenant) == ("alice", "acme")
 
 
 # ---------------------------------------------------------------- hot reload
@@ -189,22 +190,22 @@ def _write(path, text):
 async def test_tokens_file_hot_rotation_without_restart(tmp_path):
     clock = [NOW]
     f = tmp_path / "tokens.txt"
-    _write(f, f"tok-old:alice:acme;exp={NOW + 100}\n")
+    _write(f, f"tok-old:alice:acme:stats:read+invoke;exp={NOW + 100}\n")
     orch, srv, base = await _serve(clock, tokens_file=str(f))
     try:
         assert (await _stats(base, "tok-old"))[0] == 200
         # Overlap: add the new token; both work on the same server/port.
-        _write(f, f"tok-old:alice:acme;exp={NOW + 100}\n"
-                  f"tok-new:alice:acme;exp={NOW + 10_000}\n")
+        _write(f, f"tok-old:alice:acme:stats:read+invoke;exp={NOW + 100}\n"
+                  f"tok-new:alice:acme:stats:read+invoke;exp={NOW + 10_000}\n")
         assert (await _stats(base, "tok-old"))[0] == 200
         assert (await _stats(base, "tok-new"))[0] == 200
         # Revoke the old one by removing it; the new one is unaffected.
-        _write(f, f"tok-new:alice:acme;exp={NOW + 10_000}\n")
+        _write(f, f"tok-new:alice:acme:stats:read+invoke;exp={NOW + 10_000}\n")
         assert (await _stats(base, "tok-old"))[0] == 401
         assert (await _stats(base, "tok-new"))[0] == 200
         # Extending an expiry in the file takes effect before it lapses.
         clock[0] = NOW + 9_999
-        _write(f, f"tok-new:alice:acme;exp={NOW + 20_000}\n")
+        _write(f, f"tok-new:alice:acme:stats:read+invoke;exp={NOW + 20_000}\n")
         clock[0] = NOW + 15_000
         assert (await _stats(base, "tok-new"))[0] == 200
     finally:
@@ -214,11 +215,11 @@ async def test_tokens_file_hot_rotation_without_restart(tmp_path):
 async def test_bad_replacement_keeps_last_good_never_anonymous(tmp_path):
     clock = [NOW]
     f = tmp_path / "tokens.txt"
-    _write(f, f"tok-new:alice:acme;exp={NOW + 10_000}\n")
+    _write(f, f"tok-new:alice:acme:stats:read+invoke;exp={NOW + 10_000}\n")
     orch, srv, base = await _serve(clock, tokens_file=str(f))
     try:
         assert (await _stats(base, "tok-new"))[0] == 200
-        for bad in ("garbage-entry\n", "", "tok-x:alice:acme;exp=abc\n"):
+        for bad in ("garbage-entry\n", "", "tok-x:alice:acme:stats:read+invoke;exp=abc\n"):
             _write(f, bad)
             assert (await _stats(base, "tok-new"))[0] == 200, bad
             assert (await _stats(base, None))[0] == 401, bad  # not anonymous
@@ -229,7 +230,7 @@ async def test_bad_replacement_keeps_last_good_never_anonymous(tmp_path):
                    if e.type == "security.http_rejected"]
         assert "token_reload_failed" in reasons
         # A later good file is picked up again (recovery, still no restart).
-        _write(f, f"tok-next:alice:acme;exp={NOW + 10_000}\n")
+        _write(f, f"tok-next:alice:acme:stats:read+invoke;exp={NOW + 10_000}\n")
         assert (await _stats(base, "tok-next"))[0] == 200
         assert (await _stats(base, "tok-new"))[0] == 401
     finally:
@@ -251,11 +252,11 @@ def test_tokens_file_initial_state_refuses_startup(tmp_path):
 
 def test_conflicting_token_sources_refuse_startup(tmp_path, monkeypatch):
     f = tmp_path / "tokens.txt"
-    f.write_text("tok:alice:acme\n")
+    f.write_text("tok:alice:acme:stats:read+invoke\n")
     with pytest.raises(ValueError):  # tokens= and tokens_file= together
-        APIServer(Orchestrator(), port=0, tokens=["tok:alice:acme"],
+        APIServer(Orchestrator(), port=0, tokens=["tok:alice:acme:stats:read+invoke"],
                   tokens_file=str(f))
-    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice:acme")
+    monkeypatch.setenv("UAO_API_TOKENS", "tok:alice:acme:stats:read+invoke")
     monkeypatch.setenv("UAO_API_TOKENS_FILE", str(f))
     with pytest.raises(ValueError):  # both env sources: ambiguous, refuse
         APIServer(Orchestrator(), port=0)
@@ -264,7 +265,7 @@ def test_conflicting_token_sources_refuse_startup(tmp_path, monkeypatch):
 async def test_env_tokens_file(tmp_path, monkeypatch):
     clock = [NOW]
     f = tmp_path / "tokens.txt"
-    _write(f, "tok:alice:acme\n")
+    _write(f, "tok:alice:acme:stats:read+invoke\n")
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
     monkeypatch.setenv("UAO_API_TOKENS_FILE", str(f))
     orch, srv, base = await _serve(clock)

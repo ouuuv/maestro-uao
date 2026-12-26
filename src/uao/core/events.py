@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from collections import deque
@@ -25,6 +26,8 @@ from typing import Any, Awaitable, Callable, Iterable
 from .types import new_id
 
 Subscriber = Callable[["Event"], Awaitable[None] | None]
+
+log = logging.getLogger("uao.events")
 
 
 @dataclass(slots=True)
@@ -128,8 +131,8 @@ class EventLog:
                         asyncio.get_running_loop().create_task(res)
                     except RuntimeError:
                         res.close()
-            except Exception:  # a faulty subscriber must never break the log
-                pass
+            except Exception as e:  # a faulty subscriber must never break the log; type only
+                log.warning("event subscriber failed (%s)", type(e).__name__)  # no event fields: untrusted
 
     def tail(self, n: int = 100, *, type_prefix: str | None = None,
              workflow_id: str | None = None) -> list[Event]:
@@ -148,12 +151,29 @@ class EventLog:
     def __iter__(self) -> Iterable[Event]:
         return iter(list(self._ring))
 
+    def iter_reverse(self) -> Iterable[Event]:
+        """Newest-first without copying the ring (bounded callers break early)."""
+        return reversed(self._ring)
+
     def __len__(self) -> int:
         return len(self._ring)
 
+    def checkpoint(self) -> tuple[int, str]:
+        """Anchor (seq, hash) a later window verification can bind to."""
+        return self._seq, self._last_hash
+
     @staticmethod
-    def verify(events: Iterable[Event], hmac_key: bytes | str | None = None) -> bool:
-        """Verify the hash chain over a contiguous window of events.
+    def verify(events: Iterable[Event], hmac_key: bytes | str | None = None, *,
+               anchor: tuple[int, str] | None = None) -> bool:
+        """Verify the hash chain, anchored at genesis or at ``anchor``.
+
+        Without ``anchor`` the first event must be seq 1 with the zero
+        prev_hash: deleting a prefix of history no longer verifies as a
+        shorter intact chain (A200-M-04).  A retained ring window verifies
+        only against an explicit ``anchor=(seq, hash)`` checkpoint taken
+        before the window; the first event must be ``anchor_seq + 1`` with
+        ``prev_hash == anchor_hash``.  An empty sequence verifies only
+        against an anchor ("nothing after the checkpoint"), never alone.
 
         The algorithm is not attacker-chosen: when a key is configured
         (explicit or ``UAO_EVENT_HMAC_KEY``) every event must be
@@ -164,9 +184,10 @@ class EventLog:
         """
         key = hmac_key if hmac_key is not None else os.environ.get("UAO_EVENT_HMAC_KEY", "")
         key_b = key.encode() if isinstance(key, str) else (key or None)
-        prev: str | None = None
-        prev_seq: int | None = None
+        prev_seq, prev = anchor if anchor is not None else (0, "0" * 64)
+        seen = 0
         for ev in events:
+            seen += 1
             if key_b:
                 if ev.hash_alg != "hmac-sha256":
                     return False
@@ -177,9 +198,9 @@ class EventLog:
                     return False
                 if not hmac.compare_digest(ev.hash, ev.compute_hash()):
                     return False
-            if prev is not None and ev.prev_hash != prev:
+            if ev.prev_hash != prev:
                 return False
-            if prev_seq is not None and ev.seq != prev_seq + 1:
+            if ev.seq != prev_seq + 1:
                 return False
             prev, prev_seq = ev.hash, ev.seq
-        return True
+        return seen > 0 or anchor is not None

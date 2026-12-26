@@ -23,7 +23,7 @@ Delegation limits for the human decision (documented, enforced here):
   * Identity: the responder string is recorded on the inbox item.  In this
     in-process example the responder is simulated; in a served deployment
     the responder must come from the authenticated API actor
-    (``token:actor:tenant``), never from a request body.  Known gap: the
+    (``token:actor:tenant:scope+scope``), never from a request body.  Known gap: the
     responder identity is NOT yet copied into the kernel event log (see
     ``docs/UNIVERSALITY_MATRIX.md``, gaps section).
   * Audit trail: every step emits hash-chained events; the example prints

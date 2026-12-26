@@ -1,0 +1,98 @@
+.....................s.F.........EF...s.......ssss.......s.............. [ 13%]
+.........................................ss.......ssss.................. [ 27%]
+........................................................................ [ 41%]
+..............sssss..................................................... [ 55%]
+........................................................................ [ 69%]
+......x................................................................. [ 83%]
+........................................................................ [ 97%]
+.............                                                            [100%]
+==================================== ERRORS ====================================
+_____ ERROR at setup of test_cli_runs_and_administers_the_cluster[sqlite] ______
+
+dsn = '/tmp/pytest-of-root/pytest-0/test_cli_runs_and_administers_0/state-67ed79.db'
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_cli_runs_and_administers_0')
+
+    @pytest.fixture
+    def stack(dsn, tmp_path):
+        procs = []
+        tok = tmp_path / "admin.token"
+        ready = tmp_path / "cp.url"
+        with open(tmp_path / "cp.log", "ab") as log:  # the child keeps its own descriptor
+            procs.append(subprocess.Popen([*PY, "control-plane", "--db", dsn, "--port", "0", "--member", "cp-1",
+                                           "--partitions", "4", "--partition-ttl", "2", "--node-ttl", "4",
+                                           "--bootstrap-token-file", str(tok), "--ready-file", str(ready)],
+                                          stdout=log, stderr=log))
+>       url = wait_for(lambda: ready.exists() and ready.read_text(), 30, msg="control plane ready")
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/distributed/test_cli_admin.py:38: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+pred = <function stack.<locals>.<lambda> at 0x771f8e629da0>, timeout = 30
+interval = 0.1, msg = 'control plane ready'
+
+    def wait_for(pred, timeout: float = 30.0, interval: float = 0.1, msg: str = "condition") -> Any:
+        end = time.time() + timeout
+        last = None
+        while time.time() < end:
+            last = pred()
+            if last:
+                return last
+            time.sleep(interval)
+>       raise TimeoutError(f"timed out waiting for {msg} (last={last!r})")
+E       TimeoutError: timed out waiting for control plane ready (last=False)
+
+src/uao/distributed/harness.py:50: TimeoutError
+=================================== FAILURES ===================================
+__________________________ test_backup_cli_roundtrip ___________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_backup_cli_roundtrip0')
+
+    def test_backup_cli_roundtrip(tmp_path):
+        import subprocess
+        import sys
+        from uao.distributed.migrations import migrate
+        src = str(tmp_path / "src.db")
+        db = Database(src)
+        migrate(db)
+        audit.record(db, actor="ops", action="test")
+        run = lambda *a: subprocess.run([sys.executable, "-m", "uao.distributed.backup", *a], capture_output=True,
+                                        text=True)
+        r = run("create", "--dsn", src, "--dir", str(tmp_path / "bk"))
+>       assert r.returncode == 0 and json.loads(r.stdout)["ok"]
+E       assert (1 == 0)
+E        +  where 1 = CompletedProcess(args=['/home/hatch/workspace/goals/maestro-uao-ouuuv-maestro-uao/hidden_files/venv/bin/python', '-m',... Error while finding module specification for 'uao.distributed.backup' (ModuleNotFoundError: No module named 'uao')\n").returncode
+
+tests/distributed/test_backup_restore.py:102: AssertionError
+_____________________ test_cli_connection_and_usage_errors _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_cli_connection_and_usage_0')
+
+    def test_cli_connection_and_usage_errors(tmp_path):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("UAO_")}
+        rc, _, err = run_cli("cluster", env=env)
+>       assert rc == 2 and "UAO_CP" in err  # no control plane configured
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       assert (1 == 2)
+
+tests/distributed/test_cli_admin.py:135: AssertionError
+=========================== short test summary info ============================
+SKIPPED [1] tests/distributed/test_backup_restore.py:44: cross-dialect restore needs PostgreSQL
+SKIPPED [1] tests/distributed/test_db.py:61: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:114: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:130: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:141: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_faults.py:14: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_lease_wakeup.py:68: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_scheduler_wakeup.py:143: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_split_brain.py:31: multi-replica split-brain requires PostgreSQL (SQLite is single-writer)
+SKIPPED [1] tests/distributed/test_ui_api.py:226: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:281: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:295: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:336: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/security/test_isolation.py:33: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:38: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:55: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:65: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:72: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+2 failed, 495 passed, 18 skipped, 1 xfailed, 1 error in 331.79s (0:05:31)

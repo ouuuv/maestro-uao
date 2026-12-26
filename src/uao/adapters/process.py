@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import signal
@@ -75,18 +76,22 @@ class ProcessConnector(Connector):
                     *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, cwd=wd, env=env)
             except FileNotFoundError:
-                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "executable not found", retryable=False)
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "executable not found", retryable=False) from None
             try:
-                out, err = await asyncio.wait_for(proc.communicate(payload), timeout=timeout)
+                out, err = await asyncio.wait_for(
+                    _communicate_capped(proc, payload, max_out), timeout=timeout)
+            except _OutputTooLarge:
+                _kill(proc)
+                await proc.wait()
+                raise UAOError(ErrorCategory.OUTPUT_INVALID,
+                               f"output exceeds {max_out} bytes", retryable=False)
             except asyncio.TimeoutError:
                 _kill(proc)
                 await proc.wait()
-                raise UAOError(ErrorCategory.TIMEOUT, f"process exceeded {timeout:.1f}s")
+                raise UAOError(ErrorCategory.TIMEOUT, f"process exceeded {timeout:.1f}s") from None
             except asyncio.CancelledError:
                 _kill(proc)
                 raise
-        if len(out) > max_out:
-            raise UAOError(ErrorCategory.OUTPUT_INVALID, f"output exceeds {max_out} bytes", retryable=False)
         if proc.returncode != 0:
             tail = redact(err.decode(errors="replace")[-300:])
             cat = ErrorCategory.TRANSIENT_UNAVAILABLE if proc.returncode == 75 else ErrorCategory.PERMANENT_FAILURE
@@ -94,8 +99,99 @@ class ProcessConnector(Connector):
         try:
             return json.loads(out.decode() or "null")
         except json.JSONDecodeError:
-            raise UAOError(ErrorCategory.OUTPUT_INVALID, "process did not emit valid JSON", retryable=False)
+            raise UAOError(ErrorCategory.OUTPUT_INVALID, "process did not emit valid JSON", retryable=False) from None
 
+
+
+class _OutputTooLarge(Exception):
+    pass
+
+
+_STDERR_CAP = 64 * 1024
+
+
+async def _communicate_capped(proc: asyncio.subprocess.Process, payload: bytes,
+                              max_out: int) -> tuple[bytes, bytes]:
+    """communicate() with caps enforced *while* reading (A200-M-02).
+
+    ``proc.communicate()`` buffers all of stdout and stderr in memory before
+    any length check, so a process printing gigabytes exhausts the host
+    before the cap is consulted.  Here stdout is capped at ``max_out``:
+    one byte over kills the process group and the pipes are drained and
+    discarded to EOF before ``_OutputTooLarge`` is raised.  Draining --
+    not cancelling the readers -- is load-bearing: a cancelled
+    ``StreamReader.read`` leaves its transport paused by flow control, so
+    EOF is never delivered and the caller's ``proc.wait()`` deadlocks
+    (reproduced locally).  stderr keeps only a bounded tail.
+    """
+    assert proc.stdin and proc.stdout and proc.stderr
+    over = False
+
+    async def feed() -> None:
+        try:
+            proc.stdin.write(payload)  # type: ignore[union-attr]
+            await proc.stdin.drain()  # type: ignore[union-attr]
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # child exited before reading stdin; output cap decides
+        finally:
+            try:
+                proc.stdin.close()  # type: ignore[union-attr]
+            except Exception:
+                pass  # stdin already closed/broken; readers drain to EOF
+
+    async def read_out() -> bytes:
+        nonlocal over
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            # read(n) waits for n bytes or EOF, so size the read to trip
+            # the cap on the first byte over it, not after 64 KiB.
+            want = 65536 if over else max(1, min(65536, max_out + 1 - total))
+            chunk = await proc.stdout.read(want)  # type: ignore[union-attr]
+            if not chunk:
+                return b"".join(chunks)
+            total += len(chunk)
+            if over:
+                continue  # drain and discard until the killed process ends
+            if total > max_out:
+                over = True
+                chunks.clear()
+                _kill(proc)
+                continue
+            chunks.append(chunk)
+
+    async def read_err() -> bytes:
+        tail = bytearray()
+        while True:
+            chunk = await proc.stderr.read(65536)  # type: ignore[union-attr]
+            if not chunk:
+                return bytes(tail)
+            tail += chunk
+            if len(tail) > _STDERR_CAP:
+                del tail[:len(tail) - _STDERR_CAP]
+
+    tasks = [asyncio.create_task(feed()), asyncio.create_task(read_out()),
+             asyncio.create_task(read_err())]
+    try:
+        _, out, err = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A cancelled reader can leave its transport paused; resume so the
+        # EOF after the caller's kill reaches proc.wait().
+        for stream in (proc.stdout, proc.stderr):
+            transport = getattr(stream, "_transport", None)
+            if transport is not None:
+                try:
+                    transport.resume_reading()
+                except Exception:
+                    pass  # transport already gone; the cap error stands
+        raise
+    await proc.wait()
+    if over:
+        raise _OutputTooLarge
+    return out, err
 
 
 def operator_pass_env(ep: dict[str, Any]) -> dict[str, str]:
@@ -150,7 +246,9 @@ def _bwrap_usable(bwrap: str) -> bool:
             _BWRAP_USABLE = subprocess.run(
                 [bwrap, *_bwrap_layout(), "--clearenv", "--", true],
                 capture_output=True, timeout=10).returncode == 0
-        except Exception:
+        except Exception as e:  # probe failure = isolation unavailable; never silent
+            logging.getLogger("uao.process").warning(
+                "bwrap usability probe failed (%s); sandbox unavailable", type(e).__name__)
             _BWRAP_USABLE = False
     return _BWRAP_USABLE
 
