@@ -29,7 +29,7 @@ from typing import Any, Callable
 from .distributed.http import Client, HTTPError
 
 GROUPS = ("health", "whoami", "cluster", "nodes", "workflows", "tasks", "approvals", "audit", "dlq",
-          "tokens", "enrollment", "quotas")
+          "tokens", "enrollment", "quotas", "persons", "tenants")
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELED")  # workflow terminal states (service.py)
 
 
@@ -141,6 +141,8 @@ def h_tasks(c: Client, a) -> tuple[Any, int]:
 def h_nodes(c: Client, a) -> tuple[Any, int]:
     if a.action == "list":
         return c.get(_q("/v1/nodes", tenant_id=a.tenant)), 0
+    if a.action == "revoke":
+        return c.post(f"/v1/admin/nodes/{_seg(a.id)}/revoke", {}), 0
     return c.post(f"/v1/admin/nodes/{_seg(a.id)}/drain", {}), 0
 
 
@@ -166,19 +168,75 @@ def h_dlq(c: Client, a) -> tuple[Any, int]:
     return c.post(f"/v1/dlq/{int(a.id)}/replay", {}), 0
 
 
+def _read_private_key(path: str) -> dict:
+    key = _read_json(path)
+    if not isinstance(key, dict) or not key.get("d") or not key.get("n"):
+        raise UsageError(f"{path}: not a person private key file (see persons keygen)")
+    return key
+
+
 def h_tokens(c: Client, a) -> tuple[Any, int]:
+    if a.action == "revoke":
+        return c.post(f"/v1/admin/tokens/{_seg(a.id)}/revoke", {}), 0
     if os.path.exists(a.out):
         raise UsageError(f"{a.out} exists; refusing to overwrite a credential")
+    from .distributed import identity as identity_mod
     roles = [r for r in (a.roles or "").split(",") if r]
-    body = {"tenant_id": a.tenant, "principal": a.principal, "roles": roles}
-    if a.attrs:
-        body["attrs"] = json.loads(a.attrs)
+    attrs = json.loads(a.attrs) if a.attrs else {}
+    body: dict[str, Any] = {"tenant_id": a.tenant, "principal": a.principal, "roles": roles, "attrs": attrs}
+    if a.kind:
+        body["kind"] = a.kind
+    ttl_s = a.ttl
+    if set(roles) & identity_mod.SAFETY_ROLES and ttl_s is None:
+        ttl_s = identity_mod.SAFETY_TOKEN_DEFAULT_TTL_S
+    if ttl_s is not None:
+        body["ttl_s"] = ttl_s
+    if a.person_id:
+        body["person_id"] = a.person_id
+        if not a.private_key:
+            raise UsageError("person-bound/safety tokens need --private-key to sign the mint proof "
+                             "(the key stays on this machine; only the signature is sent)")
+        private = _read_private_key(a.private_key)
+        stmt = {"action": "token.create", "tenant_id": a.tenant, "person_id": a.person_id,
+                "principal": a.principal, "roles": sorted(roles), "attrs": attrs, "ttl_s": ttl_s}
+        body["proof"] = identity_mod.new_proof(private, stmt)
+    elif set(roles) & identity_mod.SAFETY_ROLES:
+        raise UsageError("safety roles need --person-id and --private-key (person-held proof)")
     resp = c.post("/v1/admin/tokens", body)
     _write_secret(a.out, resp["token"])
     return dict(_without_token(resp), token_file=a.out), 0
 
 
+def h_persons(c: Client, a) -> tuple[Any, int]:
+    from .distributed import identity as identity_mod
+    if a.action == "keygen":
+        for path in (a.private_out, a.public_out):
+            if os.path.exists(path):
+                raise UsageError(f"{path} exists; refusing to overwrite a key")
+        public, private = identity_mod.generate_keypair()
+        _write_secret(a.private_out, json.dumps(private))
+        Path(a.public_out).write_text(json.dumps(public), encoding="utf-8")
+        n, e = identity_mod.parse_public_key(public)
+        return {"fingerprint": identity_mod.key_fingerprint(n, e),
+                "private_key_file": a.private_out, "public_key_file": a.public_out}, 0
+    if a.action == "enroll":
+        private = _read_private_key(a.private_key)
+        public = {"kty": "RSA", "n": private["n"], "e": private["e"]}
+        stmt = {"action": "person.enroll", "tenant_id": a.tenant, "person_id": a.person_id,
+                "principal": a.principal, "public_key": public}
+        body = {"tenant_id": a.tenant, "person_id": a.person_id, "principal": a.principal,
+                "public_key": public, "proof": identity_mod.new_proof(private, stmt)}
+        return c.post("/v1/admin/persons", body), 0
+    return c.post(f"/v1/admin/persons/{_seg(a.person_id)}/disable", {"tenant_id": a.tenant}), 0
+
+
+def h_tenants(c: Client, a) -> tuple[Any, int]:
+    return c.post(f"/v1/admin/tenants/{_seg(a.tenant)}/{a.action}", {}), 0
+
+
 def h_enrollment(c: Client, a) -> tuple[Any, int]:
+    if a.action == "revoke":
+        return c.post(f"/v1/admin/enrollment-tokens/{_seg(a.id)}/revoke", {}), 0
     if os.path.exists(a.out):
         raise UsageError(f"{a.out} exists; refusing to overwrite a credential")
     body = {"tenant_id": a.tenant, "pool": a.pool, "trust": a.trust, "ttl_s": a.ttl, "max_uses": a.max_uses}
@@ -202,6 +260,7 @@ HANDLERS: dict[str, Callable[[Client, argparse.Namespace], tuple[Any, int]]] = {
     "cluster": lambda c, a: (c.get("/v1/cluster"), 0),
     "nodes": h_nodes, "workflows": h_workflows, "tasks": h_tasks, "approvals": h_approvals,
     "audit": h_audit, "dlq": h_dlq, "tokens": h_tokens, "enrollment": h_enrollment, "quotas": h_quotas,
+    "persons": h_persons, "tenants": h_tenants,
 }
 
 
@@ -239,6 +298,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     n = group("nodes", "worker nodes")
     n.add_parser("list").add_argument("--tenant")
     n.add_parser("drain").add_argument("id")
+    n.add_parser("revoke").add_argument("id")
 
     w = group("workflows", "submit and control workflows")
     s = w.add_parser("submit")
@@ -289,7 +349,29 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     tc.add_argument("--principal", required=True)
     tc.add_argument("--roles", required=True, help="comma separated roles")
     tc.add_argument("--attrs", help="JSON attributes")
+    tc.add_argument("--kind", choices=["human", "service"], help="service tokens need an svc: principal")
+    tc.add_argument("--ttl", type=float, help="token lifetime seconds (safety roles: default 1d, max 7d)")
+    tc.add_argument("--person-id", help="enrolled person_id (required for safety roles)")
+    tc.add_argument("--private-key", help="person private key file; signs the mint proof locally")
     tc.add_argument("--out", required=True, help="file to write the token to (mode 0600, must not exist)")
+    tk.add_parser("revoke").add_argument("id", help="public token_id to revoke")
+
+    pe = group("persons", "enrolled persons (safety-role identity)")
+    kg = pe.add_parser("keygen")
+    kg.add_argument("--private-out", required=True, help="private key file (mode 0600, must not exist)")
+    kg.add_argument("--public-out", required=True, help="public key file")
+    enr = pe.add_parser("enroll")
+    enr.add_argument("--tenant", required=True)
+    enr.add_argument("--person-id", required=True)
+    enr.add_argument("--principal", required=True)
+    enr.add_argument("--private-key", required=True, help="signs proof of possession locally")
+    dis = pe.add_parser("disable")
+    dis.add_argument("--tenant", required=True)
+    dis.add_argument("--person-id", required=True)
+
+    tn = group("tenants", "tenant administration")
+    tn.add_parser("disable").add_argument("tenant")
+    tn.add_parser("enable").add_argument("tenant")
 
     en = group("enrollment", "worker enrollment tokens")
     ec = en.add_parser("create")
@@ -300,6 +382,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     ec.add_argument("--ttl", type=float, default=3600.0)
     ec.add_argument("--max-uses", type=int, default=1)
     ec.add_argument("--out", required=True, help="file to write the token to (mode 0600, must not exist)")
+    en.add_parser("revoke").add_argument("id", help="public enrollment token_id to revoke")
 
     q = group("quotas", "tenant quotas")
     qs = q.add_parser("set")
@@ -309,8 +392,11 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 def run(a: argparse.Namespace) -> int:
     try:
-        client = _connection(a)
-        payload, code = HANDLERS[a.cmd](client, a)
+        if a.cmd == "persons" and a.action == "keygen":
+            payload, code = h_persons(None, a)  # local only: no control plane, no token
+        else:
+            client = _connection(a)
+            payload, code = HANDLERS[a.cmd](client, a)
     except UsageError as e:
         print(json.dumps({"error": "usage", "message": str(e)}), file=sys.stderr)
         return 2

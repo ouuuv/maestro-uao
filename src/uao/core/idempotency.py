@@ -34,6 +34,10 @@ def _canonical(value: Any) -> Any:
     if value is None or isinstance(value, bool):
         return ["bool" if isinstance(value, bool) else "null", value]
     if isinstance(value, int):
+        # json.dumps refuses ints over ~4300 digits; a huge int from a
+        # caller must fingerprint (fail closed on mismatch), not crash.
+        if value.bit_length() > 8192:
+            return ["int-hex", format(value, "x")]
         return ["int", value]
     if isinstance(value, float):
         # repr keeps nan/inf/-inf distinct and deterministic; -0.0 == 0.0.
@@ -60,16 +64,20 @@ def _canonical(value: Any) -> Any:
 
 def request_fingerprint(*, tenant: str, capability: Any, operation: Any,
                         input: Any, query: Any = None, context: Any = None,
-                        output_schema: Any = None, fallback: Any = None) -> str:
+                        output_schema: Any = None, fallback: Any = None,
+                        actor_id: Any = None) -> str:
     """SHA-256 over the canonical (tenant, capability, operation, input,
-    query, context, output_schema, fallback) request identity. Actor,
-    timeout and retry policy are not part of the identity: the key is
-    already tenant-scoped by the caller."""
+    query, context, output_schema, fallback, actor_id) request identity.
+    Timeout and retry policy are not part of the identity. The
+    idempotency caller passes no ``actor_id`` (its key is already
+    tenant-scoped); the approval digest (A200-M-01 A15) binds the
+    effective ``actor_id`` the connector will see, so a grant cannot be
+    replayed under a different agent identity."""
     blob = json.dumps(
         _canonical({"tenant": tenant, "capability": capability,
                     "operation": operation, "input": input, "query": query,
                     "context": context, "output_schema": output_schema,
-                    "fallback": fallback}),
+                    "fallback": fallback, "actor_id": actor_id}),
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
         # A lone surrogate (legal JSON escape) must fingerprint, not crash.
         ).encode("utf-8", "surrogatepass")

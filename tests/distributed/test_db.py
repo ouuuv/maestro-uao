@@ -101,7 +101,7 @@ def _rewind_to_v2(db):
         c.execute("DROP INDEX IF EXISTS ix_artifacts_task")
         c.execute("ALTER TABLE artifacts DROP COLUMN created_by")
         c.execute("ALTER TABLE artifacts DROP COLUMN provenance")
-        c.execute("DELETE FROM schema_migrations WHERE version=3")
+        c.execute("DELETE FROM schema_migrations WHERE version>=3")
 
 
 def test_migration_v3_upgrade_from_v2(dsn):
@@ -110,8 +110,9 @@ def test_migration_v3_upgrade_from_v2(dsn):
     _rewind_to_v2(db)
     assert current_version(db) == 2
     assert not {"created_by", "provenance"} & _artifact_columns(db)
-    assert migrate(db, partitions=2) == [3]
-    assert current_version(db) == 3
+    # V4 (person registry) rides along idempotently on the way back up.
+    assert migrate(db, partitions=2) == [3, 4]
+    assert current_version(db) == 4
     assert {"created_by", "provenance"} <= _artifact_columns(db)
     assert migrate(db, partitions=2) == []
 

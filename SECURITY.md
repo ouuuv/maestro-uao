@@ -39,3 +39,17 @@ Maestro UAO is **not** a PLC, Safety PLC, SIS or any deterministic or safety-rat
 ## Supply chain
 
 Every push and PR runs the `supply-chain` CI job (ADR-0021): a high-confidence secret scan of all tracked files, a license policy check (`tools/license_policy.json`), a deterministic CycloneDX 1.5 SBOM (uploaded as the `supply-chain-evidence` artifact), and `pip-audit` against OSV/PyPI advisories using hash-pinned tooling. GitHub Actions are pinned to verified commit SHAs, and Dependabot tracks pip and github-actions updates. Scope: Python dependencies only. Container images and native binaries are not scanned.
+
+## Accepted scanner findings (security record)
+
+- CodeQL `py/weak-sensitive-data-hashing` on the distributed audit chain
+  digest (`src/uao/distributed/audit.py`, `_digest`): accepted as a false
+  positive by owner decision 2026-12-26, rationale in
+  `ARCHITECTURE_DECISIONS/ADR-0034-codeql-weak-sensitive-data-hashing-dismissal.md`.
+  The digest is chain integrity over the redacted record, not password
+  storage; every audit field is redacted before storage/hashing, pinned
+  by the mandatory regression test
+  `test_audit_chain_material_is_redacted_in_every_field`. The dismissal
+  in the GitHub Security tab is the owner's act; no repository-wide
+  query exclusion is used, so a genuine future password-hashing instance
+  still alerts.

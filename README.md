@@ -104,6 +104,8 @@ uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 
 Every route except `/health` requires one token scope (`read`, `invoke`, `capability:write`, `capability:activate`, `approval:decide`, `stats:read`); there is no admin/wildcard scope. See ADR-0032 for the model, the breaking token-format change and its migration notes.
 
+High-risk `POST /invoke` approval: the first call answers `needs_approval` with a server-issued `approval_id` in `provenance`; after a different actor grants it (`POST /approvals/{id}`, default grant TTL 3600s), echo the identical request with `"approval_id": "<that id>"` in the body to consume the grant exactly once. The grant is bound to the token's tenant and actor, capability@version, operation and the canonical request digest, so the handle alone is not a bearer token. A retry without the handle never consumes it (it answers `needs_approval` with the standing handle, no new pending); an unknown, cross-tenant, denied, used or expired handle, or an altered request, is a `failed` envelope with an `approval_*` code; presenting a handle for a call that needs no approval is refused explicitly. `task_id` in the body is not an approval scope and cannot consume a grant. The same handle works in Python: `await orch.invoke(..., approval_id=env.provenance["approval_id"])`.
+
 ## ربط أي شيء
 
 | النوع | البروتوكول | مثال |

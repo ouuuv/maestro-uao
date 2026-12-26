@@ -89,6 +89,58 @@ def guard_url(url: str, network: Any) -> list[str]:
     return pinned
 
 
+def pinned_http_post(url: str, body: bytes, headers: dict[str, str], pinned: list[str],
+                     timeout: float = 3.0) -> int:
+    """POST to a guard_url-pinned IP; never re-resolve (DNS rebinding).
+
+    TLS SNI/certificate verification and the Host header use the original
+    hostname.  Redirects are returned as their status, never followed.
+    Response body is drained up to a small cap and discarded.
+    """
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("http", "https"):
+        raise ValueError(f"scheme {u.scheme!r} not allowed")
+    host = u.hostname or ""
+    port = u.port or (443 if u.scheme == "https" else 80)
+    path = (u.path or "/") + (("?" + u.query) if u.query else "")
+    hdrs = {k: v for k, v in headers.items() if k.lower() not in ("host", "content-length")}
+    host_hdr = f"[{host}]" if ":" in host else host
+    hdrs["Host"] = host_hdr if u.port is None else f"{host_hdr}:{u.port}"
+    last_err: Exception | None = None
+    for ip in pinned:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        sent = False
+        try:
+            family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.settimeout(timeout)
+            sock.connect((ip, port))
+            if u.scheme == "https":
+                sock = _tls_context().wrap_socket(sock, server_hostname=host)
+            conn.sock = sock
+            # Past this point the POST may reach the server: a failure has
+            # an unknown outcome and must never re-send to the next pinned
+            # IP (duplicate webhook delivery), mirroring _HTTPBase.
+            sent = True
+            conn.request("POST", path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            resp.read(64 * 1024)
+            return resp.status
+        except ssl.SSLCertVerificationError:
+            raise  # security signal, not a transient outage: never retry
+        except (OSError, http.client.HTTPException) as e:
+            if sent:
+                raise ConnectionError(
+                    f"pinned webhook failed after send; outcome unknown: {e}") from e
+            last_err = e
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass  # close is best-effort; the send outcome above stands
+    raise ConnectionError(f"pinned webhook connect failed: {last_err}")
+
+
 def _category_for_status(code: int) -> ErrorCategory:
     if code == 401:
         return ErrorCategory.AUTHENTICATION

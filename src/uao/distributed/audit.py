@@ -11,7 +11,7 @@ import hashlib
 import time
 from typing import Any
 
-from .secrets import redact
+from .secrets import redact, redact_text
 from .db import Cursor, Database, dumps
 
 GENESIS = "0" * 64
@@ -19,6 +19,15 @@ GENESIS = "0" * 64
 
 def _digest(prev: str, at: float, tenant: str | None, actor: str, action: str, target: str | None,
             detail: str) -> str:
+    """Chain integrity over the redacted record, not password storage:
+    append() redacts every field before it is stored or hashed, so no
+    secret reaches this digest (see the redaction test in
+    tests/test_audit_remaining_1109_200.py). CodeQL
+    py/weak-sensitive-data-hashing does not model redact() as a barrier
+    and the query has no model-pack barrier kind, so the alert on this
+    line is a declared false positive for the owner/reviewer to dismiss
+    in the Security tab -- not a reason to make chain verification
+    computationally expensive."""
     material = "|".join([prev, repr(at), tenant or "", actor, action, target or "", detail])
     return hashlib.sha256(material.encode()).hexdigest()
 
@@ -29,6 +38,11 @@ def append(c: Cursor, *, actor: str, action: str, tenant_id: str | None = None, 
     head = c.execute("SELECT hash, seq FROM audit_head WHERE id=1" + for_update).one()
     prev = head["hash"] if head else GENESIS
     at = time.time()
+    # Redact every stored/hashed field, not only detail: a secret-shaped
+    # actor/target/tenant/action must not enter the record or its hash.
+    actor, action = redact_text(actor), redact_text(action)
+    tenant_id = redact_text(tenant_id) if tenant_id is not None else None
+    target = redact_text(target) if target is not None else None
     body = dumps(redact(detail) if detail is not None else None)
     h = _digest(prev, at, tenant_id, actor, action, target, body)
     c.execute("INSERT INTO audit(at, tenant_id, actor, action, target, detail, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?)",
