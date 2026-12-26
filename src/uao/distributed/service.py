@@ -367,7 +367,7 @@ class Service:
                     limits.charge(c, tenant, "cost", cost, q.get("max_cost_per_day"))
                 except limits.LimitExceeded as e:
                     self.metrics["budget_rejections"] += 1
-                    raise ApiError(429, "budget_exceeded", str(e))
+                    raise ApiError(429, "budget_exceeded", str(e)) from None
             minute = c.execute("SELECT COUNT(*) FROM workflows WHERE tenant_id=? AND created_at>=?",
                                (tenant, now - 60)).scalar() or 0
             if minute >= int(q["max_workflows_per_minute"]):

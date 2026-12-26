@@ -1,0 +1,28 @@
+.....................s................s.......ssss.......s.............. [ 13%]
+.........................................ss.......ssss.................. [ 27%]
+........................................................................ [ 41%]
+..............sssss..................................................... [ 54%]
+........................................................................ [ 68%]
+...............x........................................................ [ 82%]
+........................................................................ [ 95%]
+......................                                                   [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/distributed/test_backup_restore.py:44: cross-dialect restore needs PostgreSQL
+SKIPPED [1] tests/distributed/test_db.py:70: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:114: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:130: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_db_pool.py:141: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_faults.py:14: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_lease_wakeup.py:68: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_scheduler_wakeup.py:143: UAO_TEST_PG_DSN not set (PostgreSQL gate untested in this run)
+SKIPPED [1] tests/distributed/test_split_brain.py:31: multi-replica split-brain requires PostgreSQL (SQLite is single-writer)
+SKIPPED [1] tests/distributed/test_ui_api.py:226: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:281: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:295: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/distributed/test_ui_api.py:336: playwright not installed (No module named 'playwright'); the browser e2e runs in the CI job ui-e2e
+SKIPPED [1] tests/security/test_isolation.py:33: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:38: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:55: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:65: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+SKIPPED [1] tests/security/test_isolation.py:72: bwrap missing or user namespaces disabled (quarantine gate UNTESTED here)
+507 passed, 18 skipped, 1 xfailed in 281.44s (0:04:41)

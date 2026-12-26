@@ -1,0 +1,29 @@
+coverage baseline written: percent_covered=84.0840% (floor 84.0%), percent_statements_covered=86.1694% (floor 86.1%), percent_branches_covered=77.5964% (floor 77.5%) -> /home/hatch/workspace/goals/maestro-uao-ouuuv-maestro-uao/hidden_files/wt-completion-654/tools/coverage_baseline.json
+update_exit=0
+---check-fresh
+percent_covered: 84.0840% (floor 84.0%, baseline measured 84.0840%)
+percent_statements_covered: 86.1694% (floor 86.1%, baseline measured 86.1694%)
+percent_branches_covered: 77.5964% (floor 77.5%, baseline measured 77.5964%)
+coverage ratchet OK: no metric below its floor
+check_fresh_exit=0
+---check-prev-final-same-tree
+percent_covered: 84.1057% (floor 84.0%, baseline measured 84.0840%)
+percent_statements_covered: 86.2076% (floor 86.1%, baseline measured 86.1694%)
+percent_branches_covered: 77.5668% (floor 77.5%, baseline measured 77.5964%)
+coverage ratchet OK: no metric below its floor
+check_prev_exit=0
+---check-main-baseline-must-fail
+percent_covered: 83.7848% (floor 84.0%, baseline measured 84.0840%)
+percent_statements_covered: 85.8711% (floor 86.1%, baseline measured 86.1694%)
+percent_branches_covered: 77.2997% (floor 77.5%, baseline measured 77.5964%)
+coverage ratchet FAILED, coverage dropped below its floor:
+  percent_covered: 83.7848% < floor 84.0%
+  percent_statements_covered: 85.8711% < floor 86.1%
+  percent_branches_covered: 77.2997% < floor 77.5%
+check_main_exit=1
+---update-from-main-must-refuse
+coverage ratchet update REFUSED, baseline may not decrease:
+  percent_covered: 83.7848% < floor 84.0%
+  percent_statements_covered: 85.8711% < floor 86.1%
+  percent_branches_covered: 77.2997% < floor 77.5%
+update_main_exit=1

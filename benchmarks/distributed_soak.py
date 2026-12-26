@@ -47,7 +47,7 @@ def slope(xs: list[float], ys: list[float]) -> float | None:
     den = sum((x - mx) ** 2 for x in xs)
     if den == 0:
         return None
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / den
 
 
 def rss_series(samples: list[dict], name: str, warmup_s: float) -> dict:
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                         "dependency_handoff": load.summary([s["handoff_s"] for s in chunk if "handoff_s" in s])})
     done = sum(v for k, v in res["statuses"].items() if k in load.TERMINAL)
     rss = {n: rss_series(samples, n, a.warmup_s) for n in before}
-    for n, r in rss.items():
+    for _n, r in rss.items():
         if r.get("slope_mb_per_min") is not None and done:
             r["slope_mb_per_1000_wf"] = round(r["slope_mb_per_min"] / (done / wall * 60) * 1000, 2)
     out.update({"wall_s": round(wall, 1), "result": res, "windows": windows, "rss": rss,

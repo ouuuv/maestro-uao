@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from collections import deque
@@ -25,6 +26,8 @@ from typing import Any, Awaitable, Callable, Iterable
 from .types import new_id
 
 Subscriber = Callable[["Event"], Awaitable[None] | None]
+
+log = logging.getLogger("uao.events")
 
 
 @dataclass(slots=True)
@@ -128,8 +131,8 @@ class EventLog:
                         asyncio.get_running_loop().create_task(res)
                     except RuntimeError:
                         res.close()
-            except Exception:  # a faulty subscriber must never break the log
-                pass
+            except Exception as e:  # a faulty subscriber must never break the log; type only
+                log.warning("event subscriber failed (%s)", type(e).__name__)  # no event fields: untrusted
 
     def tail(self, n: int = 100, *, type_prefix: str | None = None,
              workflow_id: str | None = None) -> list[Event]:

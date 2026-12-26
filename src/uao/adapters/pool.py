@@ -8,6 +8,7 @@ shared :class:`~uao.core.actors.ActorRuntime`.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import OrderedDict
 from typing import Any
@@ -17,6 +18,8 @@ from ..core.manifest import Manifest
 from ..core.registry import CapabilityRegistry
 from ..core.types import ErrorCategory, InvocationContext, UAOError
 from .base import PROTOCOLS, Connector, SecretResolver, register_protocol
+
+log = logging.getLogger("uao.pool")
 
 
 @register_protocol
@@ -113,5 +116,5 @@ class ConnectorPool:
 async def _safe_close(conn: Connector) -> None:
     try:
         await asyncio.wait_for(conn.close(), 5)
-    except Exception:
-        pass
+    except Exception as e:  # eviction must not fail on a broken close; type only, text untrusted
+        log.warning("connector close failed during eviction (%s)", type(e).__name__)

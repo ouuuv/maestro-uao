@@ -7,7 +7,6 @@ must pass before any invoke case runs.
 import asyncio
 import json
 
-import pytest
 from pathlib import Path
 
 from uao.core.manifest import parse_manifest

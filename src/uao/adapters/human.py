@@ -75,4 +75,4 @@ class HumanConnector(Connector):
             return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
             item.status = "EXPIRED"
-            raise UAOError(ErrorCategory.TIMEOUT, "no human response before deadline", retryable=False)
+            raise UAOError(ErrorCategory.TIMEOUT, "no human response before deadline", retryable=False) from None

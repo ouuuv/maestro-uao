@@ -1,0 +1,5 @@
+baseline: 119 items, 14 phases, sha256 ok=True
+baseline cycles (3): UAO-P04-002 -> UAO-P08-005 -> UAO-P04-002; UAO-P08-003 -> UAO-P04-009 -> UAO-P08-003; UAO-P07-006 -> UAO-P11-009 -> UAO-P07-006
+active: 164 items (45 additions), cycles=0
+requirements: 91 PARTIAL=26 UNTESTED_GATE=6 VERIFIED=59
+status_log: 76 entries, 63 work ids BLOCKED=1 IN_PROGRESS=28 IN_REVIEW=34; 0 derivable updates pending

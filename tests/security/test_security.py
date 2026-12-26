@@ -99,7 +99,7 @@ def test_secrets_never_persisted(cl):
     cl.worker("acme", ["echo"])
     for inp in ({"api_key": SECRET}, {"note": f"use {SECRET} please"}, {"password": "hunter2-very-secret"},
                 {"nested": [{"authorization": "Bearer abc.def"}]}):
-        assert status(lambda: a.post("/v1/workflows", {"name": "s", "tasks": [
+        assert status(lambda inp=inp: a.post("/v1/workflows", {"name": "s", "tasks": [
             {"name": "t", "capability": "echo", "input": inp}]})) == (422, "inline_secret_rejected")
     # references are fine; and a handler that *outputs* a secret gets it redacted before persistence
     wid = a.post("/v1/workflows", {"name": "s", "description": f"leak {SECRET}", "tasks": [

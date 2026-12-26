@@ -73,11 +73,11 @@ class Cursor:
         row = self._raw.fetchone()
         if row is None:
             return None
-        return dict(zip(self._cols(), row))
+        return dict(zip(self._cols(), row, strict=True))
 
     def all(self) -> list[dict]:
         cols = self._cols()
-        return [dict(zip(cols, r)) for r in self._raw.fetchall()]
+        return [dict(zip(cols, r, strict=True)) for r in self._raw.fetchall()]
 
     def scalar(self) -> Any:
         row = self._raw.fetchone()

@@ -78,7 +78,7 @@ def test_authorization_negative_paths(acl):
     appr = acl.token("acme", ["approver"])
     other = acl.token("globex", ["tenant_admin"])
     a = up(sub, b"secret plan", name="plan.txt")
-    for client, path in ((view, None), (appr, None)):
+    for client, _path in ((view, None), (appr, None)):
         with pytest.raises(HTTPError) as e:
             up(client, b"x", name="y.txt")
         assert e.value.status == 403
@@ -379,7 +379,7 @@ def test_put_artifact_rejects_revealed_value_raw_and_encoded():
     for data in payloads:
         ctx = _ctx_with_revealed()
         calls = []
-        ctx.artifact_cb = lambda *a: calls.append(a) or {"artifact_id": "art_x"}
+        ctx.artifact_cb = lambda *a, calls=calls: calls.append(a) or {"artifact_id": "art_x"}
         with pytest.raises(HandlerError) as e:
             ctx.put_artifact("out.bin", data)
         assert e.value.retryable is False and e.value.category == "permanent"
