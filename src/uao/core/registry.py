@@ -313,6 +313,14 @@ class CapabilityRegistry:
         self._by_kind: dict[CapabilityKind, set[str]] = {}
         self._by_tag: dict[str, set[str]] = {}
         self._active: set[str] = set()
+        # H-003: visibility counters so /stats and unfiltered /capabilities
+        # totals are O(1), not a scan of every registered capability.
+        # ``tenants is None`` == visible to all; restricted records count
+        # only toward their listed tenants.  Records are never removed and
+        # ``tenants`` never changes, so counters only grow at registration.
+        self._visible_all = 0
+        self._visible_by_tenant: dict[str, int] = {}
+        self._by_state: dict[str, int] = {}
         self._pinned: dict[str, str] = {}
         self._factories: dict[str, Callable[..., Any]] = {}
         self._lock = threading.RLock()
@@ -422,6 +430,12 @@ class CapabilityRegistry:
                 self._by_kind.setdefault(rec.kind, set()).add(rec.key)
                 for t in rec.tags:
                     self._by_tag.setdefault(t, set()).add(rec.key)
+                self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
+                if rec.tenants is None:
+                    self._visible_all += 1
+                else:
+                    for t in rec.tenants:
+                        self._visible_by_tenant[t] = self._visible_by_tenant.get(t, 0) + 1
                 if factory is not None:
                     self._factories[rec.key] = factory
         if denied is not None:
@@ -460,9 +474,12 @@ class CapabilityRegistry:
             rec = self.register(m, factory=factory, emit=False,
                                 owner_tenant=owner_tenant, actor=actor)
             if activate:
-                rec.state = LifecycleState.ACTIVE
-                rec.revision += len(ACTIVATION_PATH)
-                self._active.add(rec.key)
+                with self._lock:
+                    self._by_state[rec.state.value] -= 1
+                    rec.state = LifecycleState.ACTIVE
+                    self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
+                    rec.revision += len(ACTIVATION_PATH)
+                    self._active.add(rec.key)
             n += 1
         self.events.emit("capability.bulk_registered", "uao.registry", "*",
                          actor=actor, tenant=owner_tenant,
@@ -541,6 +558,9 @@ class CapabilityRegistry:
                     rec.evidence_ref = evidence_ref or ""
                 if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE) and approval_ref:
                     rec.approval_ref = approval_ref
+            if src is not to:
+                self._by_state[src.value] -= 1
+                self._by_state[to.value] = self._by_state.get(to.value, 0) + 1
             rec.state = to
             rec.revision += 1
             if to is LifecycleState.ACTIVE:
@@ -633,10 +653,83 @@ class CapabilityRegistry:
         return iter(list(self._records.values()))
 
     def count_by_state(self) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for r in self._records.values():
-            out[r.state.value] = out.get(r.state.value, 0) + 1
-        return out
+        with self._lock:
+            return {k: v for k, v in self._by_state.items() if v}
+
+    def count_visible(self, tenant: str) -> int:
+        """Capabilities visible to ``tenant`` in O(1) (H-003)."""
+        return self._visible_all + self._visible_by_tenant.get(tenant, 0)
+
+    def search_visible(self, tenant: str, **kw: Any) -> tuple[list[CapabilityRecord], int, bool]:
+        # Hold the lock for the bounded scan: iterating _records/_by_tag
+        # while another thread registers raises "dictionary changed size".
+        with self._lock:
+            return self._search_visible_locked(tenant, **kw)
+
+    def _search_visible_locked(self, tenant: str, *, kind: str | None = None, tag: str | None = None,
+                       state: str | None = None, text: str | None = None, offset: int = 0,
+                       limit: int = 50, scan_limit: int = 10_000) -> tuple[list[CapabilityRecord], int, bool]:
+        """Bounded tenant-visible page: (items, total, truncated).
+
+        Work per call is capped at ``scan_limit`` candidates from the
+        smallest available index (tag/kind), never O(registry) (H-003).
+        ``total`` is exact when the scan completes (and O(1) via counters
+        when unfiltered); when the cap cuts the scan, ``truncated`` is True
+        and ``total`` counts only matches seen -- callers must not present
+        it as exact.
+        """
+        if not (kind or tag or state or text):
+            total = self.count_visible(tenant)
+            items: list[CapabilityRecord] = []
+            skipped = 0
+            scanned = 0
+            for key in self._records:
+                if skipped >= offset and len(items) >= limit:
+                    break
+                if scanned >= scan_limit + offset:
+                    return items, total, True  # page incomplete; total stays exact
+                scanned += 1
+                r = self._records[key]
+                if r.tenants is not None and tenant not in r.tenants:
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                items.append(r)
+            return items, total, False
+        pool: Iterable[str]
+        if tag:
+            pool = self._by_tag.get(tag, ())
+        elif kind:
+            try:
+                pool = self._by_kind.get(CapabilityKind(kind), ())
+            except ValueError:
+                raise UAOError(ErrorCategory.INVALID_INPUT, f"unknown kind {kind!r}",
+                               code="invalid_kind", retryable=False) from None
+        else:
+            pool = self._records.keys()
+        items = []
+        total = 0
+        scanned = 0
+        truncated = False
+        for key in pool:
+            if scanned >= scan_limit:
+                truncated = True
+                break
+            scanned += 1
+            r = self._records[key]
+            if r.tenants is not None and tenant not in r.tenants:
+                continue
+            if kind and r.kind.value != kind:
+                continue
+            if state and r.state.value != state:
+                continue
+            if text and text.lower() not in key.lower():
+                continue
+            if total >= offset and len(items) < limit:
+                items.append(r)
+            total += 1
+        return items, total, truncated
 
     def search(self, *, kind: str | None = None, tag: str | None = None, state: str | None = None,
                text: str | None = None, offset: int = 0, limit: int = 50) -> list[CapabilityRecord]:

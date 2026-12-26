@@ -21,8 +21,11 @@ from typing import Any
 
 from .. import __version__
 from . import artifacts, audit, knowledge
-from .auth import AuthError, Principal, authenticate, create_api_token, new_token_id, require, scope_tenant
-from .db import ConflictError, Database, DatabaseUnavailable, loads
+from . import identity as identity_mod
+from .auth import (AuthError, Principal, authenticate, create_api_token, new_token_id, require,
+                   revoke_api_token, revoke_enrollment_token, revoke_node_token, revoke_person_tokens,
+                   scope_tenant, set_tenant_disabled)
+from .db import ConflictError, Database, DatabaseUnavailable, dumps, loads
 from .http import HTTPError, RAW_TYPE, Raw, Request, Router, make_server, serve_in_thread
 from .migrations import migrate
 from .outbox import Relay, create_subscription, replay_dead_letter
@@ -228,6 +231,13 @@ class ControlPlane:
 
         # admin
         r("POST", "/v1/admin/tokens", self._create_token)
+        r("POST", "/v1/admin/tokens/{token_id}/revoke", self._revoke_token)
+        r("POST", "/v1/admin/persons", self._enroll_person)
+        r("POST", "/v1/admin/persons/{person_id}/disable", self._disable_person)
+        r("POST", "/v1/admin/tenants/{tenant}/disable", lambda q: self._set_tenant_disabled(q, True))
+        r("POST", "/v1/admin/tenants/{tenant}/enable", lambda q: self._set_tenant_disabled(q, False))
+        r("POST", "/v1/admin/nodes/{node_id}/revoke", self._revoke_node)
+        r("POST", "/v1/admin/enrollment-tokens/{token_id}/revoke", self._revoke_enrollment)
         r("POST", "/v1/admin/enrollment-tokens", lambda q: (201, svc.create_enrollment_token(
             P(q), tenant=(q.body or {}).get("tenant_id"), pool=(q.body or {}).get("pool", "default"),
             labels=(q.body or {}).get("labels"), trust=(q.body or {}).get("trust", "standard"),
@@ -303,26 +313,224 @@ class ControlPlane:
         ok = self.db.ping()
         return (200 if ok else 503), {"ready": ok, "member": self.member_id, "held_partitions": len(self.svc.leases.held)}
 
+    # ------------------------------------------------------------ identity (H-005/H-008) & revocation (H-007)
+    def _enroll_person(self, q: Request) -> Any:
+        """Enroll a person's public key. Platform admin only: enrollment is
+        outside the tenant admin's control, or the single-actor bypass
+        returns through the registry. Proof of possession is required so a
+        key cannot be enrolled for a person who does not hold it."""
+        p = self.principal(q)
+        if not p.is_platform_admin:
+            raise AuthError(403, "enrollment_forbidden",
+                            "person enrollment is platform-admin only (outside tenant-admin control)")
+        b = q.body or {}
+        tenant, person_id, principal = b.get("tenant_id"), b.get("person_id"), b.get("principal")
+        if not all(isinstance(x, str) and x and len(x) <= 128 for x in (tenant, person_id, principal)):
+            raise AuthError(400, "invalid_person", "tenant_id, person_id and principal are required strings")
+        if tenant == "*":
+            raise AuthError(400, "invalid_person", "persons belong to a tenant, not '*'")
+        try:
+            n, e = identity_mod.parse_public_key(b.get("public_key"))
+            nonce, expires = identity_mod.check_proof_freshness(b.get("proof"))
+        except ValueError as exc:
+            raise AuthError(400, "invalid_person", str(exc)) from exc
+        stmt = identity_mod.enrollment_statement(
+            tenant_id=tenant, person_id=person_id, principal=principal,
+            public_key=identity_mod.public_key_dict(n, e), nonce=nonce, expires_at=expires)
+        if not identity_mod.verify_signature(n, e, identity_mod.canonical(stmt), b["proof"]["signature"]):
+            raise AuthError(403, "proof_invalid", "proof of possession does not verify")
+        fingerprint = identity_mod.key_fingerprint(n, e)
+        with self.db.tx(lock=True) as c:
+            if c.execute("SELECT 1 FROM tenants WHERE tenant_id=?", (tenant,)).one() is None:
+                c.execute("INSERT INTO tenants(tenant_id, name, quotas, created_at) VALUES (?,?,?,?)",
+                          (tenant, tenant, "{}", time.time()))
+            if c.execute("SELECT 1 FROM proof_nonces WHERE tenant_id=? AND person_id=? AND nonce=?",
+                         (tenant, person_id, nonce)).one() is not None:
+                raise AuthError(409, "proof_replayed", "proof nonce already used")
+            c.execute("INSERT INTO proof_nonces(tenant_id, person_id, nonce, used_at) VALUES (?,?,?,?)",
+                      (tenant, person_id, nonce, time.time()))
+            existing = c.execute("SELECT * FROM persons WHERE tenant_id=? AND person_id=?",
+                                 (tenant, person_id)).one()
+            if existing is not None:
+                # person_id is stable and never reusable for another key/principal.
+                if existing["principal"] == principal and existing["fingerprint"] == fingerprint \
+                        and not existing["disabled"]:
+                    return 200, {"tenant_id": tenant, "person_id": person_id, "principal": principal,
+                                 "fingerprint": fingerprint, "already_enrolled": True}
+                raise AuthError(409, "person_id_taken",
+                                "person_id is already enrolled with a different principal/key or disabled")
+            clash = c.execute("SELECT person_id FROM persons WHERE tenant_id=? AND principal=?",
+                              (tenant, principal)).one()
+            if clash is not None:
+                raise AuthError(409, "principal_taken", "principal is already bound to another person_id")
+            c.execute("INSERT INTO persons(tenant_id, person_id, principal, public_key, fingerprint,"
+                      " enrolled_by, created_at, disabled) VALUES (?,?,?,?,?,?,?,0)",
+                      (tenant, person_id, principal, dumps(identity_mod.public_key_dict(n, e)),
+                       fingerprint, p.id, time.time()))
+        audit.record(self.db, actor=p.id, action="person.enroll", tenant_id=tenant, target=person_id,
+                     detail={"principal": principal, "fingerprint": fingerprint})
+        return 201, {"tenant_id": tenant, "person_id": person_id, "principal": principal,
+                     "fingerprint": fingerprint}
+
+    def _disable_person(self, q: Request) -> Any:
+        p = self.principal(q)
+        if not p.is_platform_admin:
+            raise AuthError(403, "enrollment_forbidden", "person disable is platform-admin only")
+        b = q.body or {}
+        tenant, person_id = b.get("tenant_id"), q.params["person_id"]
+        if not isinstance(tenant, str) or not tenant:
+            raise AuthError(400, "tenant_required", "tenant_id is required")
+        with self.db.tx(lock=True) as c:
+            row = c.execute("SELECT principal FROM persons WHERE tenant_id=? AND person_id=?",
+                            (tenant, person_id)).one()
+            if row is None:
+                raise AuthError(404, "not_found", "not found")
+            c.execute("UPDATE persons SET disabled=1 WHERE tenant_id=? AND person_id=?", (tenant, person_id))
+        revoked = revoke_person_tokens(self.db, tenant, person_id)
+        audit.record(self.db, actor=p.id, action="person.disable", tenant_id=tenant, target=person_id,
+                     detail={"tokens_revoked": revoked})
+        return {"tenant_id": tenant, "person_id": person_id, "disabled": True, "tokens_revoked": revoked}
+
     def _create_token(self, q: Request) -> Any:
         p = self.principal(q)
         b = q.body or {}
         tenant = b.get("tenant_id") or p.tenant_id
+        if not isinstance(tenant, str) or not tenant:
+            raise AuthError(400, "invalid_tenant", "tenant_id must be a non-empty string")
         require(p, "token.create", None if p.tenant_id == "*" else tenant)
         if tenant != p.tenant_id and not p.is_platform_admin:
             raise AuthError(403, "cross_tenant", "cross-tenant access denied")
-        roles = list(b.get("roles") or [])
-        mine = set(p.roles)
+        roles = b.get("roles") or []
+        if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
+            raise AuthError(400, "invalid_roles", "roles must be a list of strings")
         if not p.is_platform_admin:
             # privilege escalation guard: a tenant admin cannot mint roles above its own scope
-            if "platform_admin" in roles or not mine & {"tenant_admin"}:
+            if "platform_admin" in roles or "tenant_admin" not in p.effective_roles:
                 raise AuthError(403, "privilege_escalation", "cannot grant these roles")
+        attrs = b.get("attrs") or {}
+        if not isinstance(attrs, dict):
+            raise AuthError(400, "invalid_attrs", "attrs must be an object")
+        kind = b.get("kind")
+        if kind not in (None, "human", "service"):
+            raise AuthError(400, "invalid_kind", "kind must be human or service")
+        person_id = b.get("person_id")
+        if b.get("principal") is not None and not isinstance(b["principal"], str):
+            raise AuthError(400, "invalid_principal", "principal must be a string")
+        principal = b.get("principal") or "service"
+        ttl_s = b.get("ttl_s")
+        if ttl_s is not None and (not isinstance(ttl_s, (int, float)) or isinstance(ttl_s, bool)
+                                  or not 0 < ttl_s < float("inf")):
+            raise AuthError(400, "invalid_ttl", "ttl_s must be a positive number")
+        if principal.startswith("svc:") and kind != "service":
+            # An svc: name is a service identity however the caller labels
+            # it; relabelling must not unlock approver/admin roles.
+            kind = "service"
+        if kind == "human" and not person_id:
+            raise AuthError(400, "invalid_kind", "human tokens require an enrolled person_id")
+        if kind == "service":
+            if person_id or not principal.startswith("svc:"):
+                raise AuthError(400, "invalid_service_token",
+                                "service tokens need an svc: principal and no person_id")
+            if set(roles) & (identity_mod.SAFETY_ROLES | {"approver", "tenant_admin", "platform_admin"}):
+                raise AuthError(403, "service_role_forbidden",
+                                "service tokens cannot hold safety/approver/admin roles")
+        if set(roles) & identity_mod.SAFETY_ROLES or person_id:
+            # Safety roles (and any person-bound token) require the enrolled
+            # person's own signature over the exact mint request.  This holds
+            # for platform_admin too: no exemption, or bootstrap becomes the
+            # bypass around the model.
+            if not isinstance(person_id, str) or not person_id:
+                raise AuthError(403, "person_proof_required",
+                                "safety roles require person_id and person-held proof")
+            person = self.db.query_one("SELECT * FROM persons WHERE tenant_id=? AND person_id=?",
+                                       (tenant, person_id))
+            if person is None or person["disabled"]:
+                raise AuthError(403, "person_not_enrolled", "person is not enrolled (or disabled)")
+            if b.get("principal") and b["principal"] != person["principal"]:
+                raise AuthError(403, "principal_mismatch",
+                                "principal does not match the enrolled person")
+            principal = person["principal"]
+            if set(roles) & identity_mod.SAFETY_ROLES:
+                if ttl_s is None:
+                    ttl_s = identity_mod.SAFETY_TOKEN_DEFAULT_TTL_S
+                if not isinstance(ttl_s, (int, float)) or isinstance(ttl_s, bool) \
+                        or not 0 < ttl_s <= identity_mod.SAFETY_TOKEN_MAX_TTL_S:
+                    raise AuthError(400, "invalid_ttl", "safety token ttl_s must be within 7 days")
+            try:
+                nonce, expires = identity_mod.check_proof_freshness(b.get("proof"))
+                n, e = identity_mod.parse_public_key(loads(person["public_key"], {}))
+            except ValueError as exc:
+                raise AuthError(403, "person_proof_required", str(exc)) from exc
+            stmt = identity_mod.token_statement(
+                tenant_id=tenant, person_id=person_id, principal=principal, roles=roles,
+                attrs=attrs, ttl_s=ttl_s, nonce=nonce, expires_at=expires)
+            if not identity_mod.verify_signature(n, e, identity_mod.canonical(stmt), b["proof"]["signature"]):
+                raise AuthError(403, "proof_invalid", "person proof does not verify for this mint request")
+            with self.db.tx(lock=True) as c:
+                if c.execute("SELECT 1 FROM proof_nonces WHERE tenant_id=? AND person_id=? AND nonce=?",
+                             (tenant, person_id, nonce)).one() is not None:
+                    raise AuthError(409, "proof_replayed", "proof nonce already used")
+                c.execute("INSERT INTO proof_nonces(tenant_id, person_id, nonce, used_at) VALUES (?,?,?,?)",
+                          (tenant, person_id, nonce, time.time()))
+            kind = "human"
         tid = new_token_id()
         tok = create_api_token(self.db, token_id=tid, tenant_id=tenant,
-                               principal=str(b.get("principal") or "service"), roles=roles, attrs=b.get("attrs"),
-                               ttl_s=b.get("ttl_s"))
+                               principal=principal, roles=roles, attrs=attrs, ttl_s=ttl_s,
+                               person_id=person_id if kind == "human" else None,
+                               kind=kind, created_by=p.id)
         audit.record(self.db, actor=p.id, action="token.create", tenant_id=tenant, target=tid,
-                     detail={"roles": roles, "principal": b.get("principal")})
-        return 201, {"token": tok, "token_id": tid}
+                     detail={"roles": roles, "principal": principal, "person_id": person_id, "kind": kind})
+        return 201, {"token": tok, "token_id": tid, "person_id": person_id if kind == "human" else None}
+
+    def _revoke_token(self, q: Request) -> Any:
+        p = self.principal(q)
+        require(p, "token.revoke")
+        token_id = q.params["token_id"]
+        row = self.db.query_one("SELECT tenant_id, roles FROM api_tokens WHERE token_id=?", (token_id,))
+        if row is None or (not p.is_platform_admin and row["tenant_id"] != p.tenant_id):
+            raise AuthError(404, "not_found", "not found")  # other tenant's token: as missing
+        if not p.is_platform_admin and "platform_admin" in loads(row["roles"], []):
+            raise AuthError(403, "forbidden", "cannot revoke a platform admin token")
+        revoked = revoke_api_token(self.db, token_id)
+        audit.record(self.db, actor=p.id, action="token.revoke", tenant_id=row["tenant_id"],
+                     target=token_id, detail={"principal": revoked["principal"] if revoked else None})
+        return {"token_id": token_id, "revoked": True}
+
+    def _set_tenant_disabled(self, q: Request, disabled: bool) -> Any:
+        p = self.principal(q)
+        if not p.is_platform_admin:
+            raise AuthError(403, "forbidden", "tenant disable/enable is platform-admin only")
+        tenant = q.params["tenant"]
+        if tenant == "*":
+            raise AuthError(400, "invalid_tenant", "cannot disable the platform tenant")
+        set_tenant_disabled(self.db, tenant, disabled)
+        audit.record(self.db, actor=p.id, action="tenant.disable" if disabled else "tenant.enable",
+                     tenant_id=tenant, target=tenant, detail={})
+        return {"tenant_id": tenant, "disabled": disabled}
+
+    def _revoke_node(self, q: Request) -> Any:
+        p = self.principal(q)
+        require(p, "node.revoke") if not p.is_platform_admin else None
+        node_id = q.params["node_id"]
+        row = self.db.query_one("SELECT tenant_id FROM nodes WHERE node_id=?", (node_id,))
+        if row is None or (not p.is_platform_admin and row["tenant_id"] != p.tenant_id):
+            raise AuthError(404, "not_found", "not found")
+        revoke_node_token(self.db, node_id)
+        audit.record(self.db, actor=p.id, action="node.revoke", tenant_id=row["tenant_id"],
+                     target=node_id, detail={})
+        return {"node_id": node_id, "revoked": True}
+
+    def _revoke_enrollment(self, q: Request) -> Any:
+        p = self.principal(q)
+        require(p, "token.revoke")
+        token_id = q.params["token_id"]
+        row = self.db.query_one("SELECT tenant_id FROM enrollment_tokens WHERE token_id=?", (token_id,))
+        if row is None or (not p.is_platform_admin and row["tenant_id"] != p.tenant_id):
+            raise AuthError(404, "not_found", "not found")
+        revoke_enrollment_token(self.db, token_id)
+        audit.record(self.db, actor=p.id, action="enrollment.revoke", tenant_id=row["tenant_id"],
+                     target=token_id, detail={})
+        return {"token_id": token_id, "revoked": True}
 
     def _require_raw_upload(self, q: Request) -> Principal:
         p = self.principal(q)  # authenticate first: 401 before 415
@@ -433,7 +641,8 @@ class ControlPlane:
 
 
 def _pv(p: Principal) -> dict:
-    return {"kind": p.kind, "id": p.id, "tenant_id": p.tenant_id, "roles": list(p.roles), "attrs": p.attrs,
+    return {"kind": p.kind, "id": p.id, "tenant_id": p.tenant_id, "roles": list(p.effective_roles),
+            "attrs": p.attrs, "person_id": p.person_id, "token_kind": p.token_kind,
             "permissions": sorted(p.permissions())}
 
 
@@ -449,7 +658,8 @@ def bootstrap_admin(db: Database, token_file: str | None = None, *, partitions: 
     migrate(db, partitions=partitions)
     existing = db.query_one("SELECT COUNT(*) AS n FROM api_tokens WHERE tenant_id='*' AND revoked=0")
     tid = new_token_id()
-    tok = create_api_token(db, token_id=tid, tenant_id="*", principal="bootstrap-admin", roles=["platform_admin"])
+    tok = create_api_token(db, token_id=tid, tenant_id="*", principal="bootstrap-admin",
+                           roles=["platform_admin"], kind="bootstrap", created_by="bootstrap")
     audit.record(db, actor="bootstrap", action="token.bootstrap", tenant_id="*", target=tid,
                  detail={"existing_admin_tokens": existing["n"]})
     if token_file:

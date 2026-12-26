@@ -62,12 +62,19 @@ def verify(keys: Iterable[bytes], grant: Any, *, task_id: str, lease_epoch: int,
         raise GrantError("command_mismatch", "command differs from the approved command")
     approvals = [d for d in body.get("decisions") or [] if d.get("decision") == "approve"]
     by_role: dict[str, set] = {}
+    persons_by_role: dict[str, set] = {}
     for d in approvals:
         by_role.setdefault(str(d.get("role")), set()).add(str(d.get("by")))
+        if d.get("person_id"):
+            persons_by_role.setdefault(str(d.get("role")), set()).add(str(d["person_id"]))
     for r in REQUIRED_ROLES:
         if not by_role.get(r):
             raise GrantError("approval_missing", f"no {r} approval")
-    fo, so = by_role[REQUIRED_ROLES[0]], by_role[REQUIRED_ROLES[1]]
+        if not persons_by_role.get(r):
+            # A name without an enrolled person behind it is exactly the
+            # minted-identity bypass (H-008); legacy grants fail closed.
+            raise GrantError("person_missing", f"{r} approval carries no enrolled person_id")
+    fo, so = persons_by_role[REQUIRED_ROLES[0]], persons_by_role[REQUIRED_ROLES[1]]
     if not any(a != b for a in fo for b in so):
         raise GrantError("same_person", "facility owner and safety officer must be different people")
     return body

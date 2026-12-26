@@ -177,8 +177,10 @@ def test_grant_verification_rejects_forgery_replay_and_tampering(bed):
     now = time.time()
     body = {"task_id": "t1", "lease_epoch": 2, "node_id": "n1", "site": SITE, "approval_id": "a1",
             "command_hash": grants.command_hash("ot.write", payload), "expires_at": now + 60,
-            "decisions": [{"by": "fatima", "role": "facility_owner", "decision": "approve"},
-                          {"by": "sami", "role": "safety_officer", "decision": "approve"}]}
+            "decisions": [{"by": "fatima", "person_id": "per-fatima", "role": "facility_owner",
+                           "decision": "approve"},
+                          {"by": "sami", "person_id": "per-sami", "role": "safety_officer",
+                           "decision": "approve"}]}
     ok = grants.sign(key, body)
     kw = dict(task_id="t1", lease_epoch=2, capability="ot.write", payload=payload, node_id="n1", site=SITE)
     assert grants.verify([key], ok, **kw)["approval_id"] == "a1"
@@ -189,9 +191,13 @@ def test_grant_verification_rejects_forgery_replay_and_tampering(bed):
         "wrong_node": (ok, {**kw, "node_id": "n2"}),
         "wrong_site": (ok, {**kw, "site": "jeddah-2"}),
         "expired": (grants.sign(key, {**body, "expires_at": now - 1}), kw),
+        # same enrolled person under two different names is still one person
         "same_person": (grants.sign(key, {**body, "decisions": [
+            {"by": "x.owner", "person_id": "per-x", "role": "facility_owner", "decision": "approve"},
+            {"by": "x.safety", "person_id": "per-x", "role": "safety_officer", "decision": "approve"}]}), kw),
+        "person_missing": (grants.sign(key, {**body, "decisions": [
             {"by": "x", "role": "facility_owner", "decision": "approve"},
-            {"by": "x", "role": "safety_officer", "decision": "approve"}]}), kw),
+            {"by": "y", "role": "safety_officer", "decision": "approve"}]}), kw),
         "approval_missing": (grants.sign(key, {**body, "decisions": body["decisions"][:1]}), kw),
         "grant_missing": (None, kw),
     }
