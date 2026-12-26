@@ -561,3 +561,25 @@ def test_audit_chain_material_is_redacted_in_every_field(tmp_path):
     assert "uaot_" not in row["target"]
     assert row["action"] == "token.create" and row["tenant_id"] == "acme"
     assert audit.verify(db)["ok"]
+
+
+def test_audit_chain_legacy_records_still_verify(tmp_path):
+    """Records written in the pre-HMAC sha256 chain format keep verifying;
+    new appends chain onto them in the MAC format."""
+    from uao.distributed import audit
+    from uao.distributed.db import Database, dumps
+    from uao.distributed.migrations import migrate
+    db = Database(fresh_database(None, str(tmp_path)))
+    migrate(db, partitions=1)
+    at = 1700000000.0
+    legacy = audit._legacy_digest(audit.GENESIS, at, "acme", "fatima.owner",
+                                  "token.create", "tid-1", dumps({"roles": []}))
+    with db.tx(lock=True) as c:
+        c.execute("INSERT INTO audit(at, tenant_id, actor, action, target, detail, prev_hash, hash)"
+                  " VALUES (?,?,?,?,?,?,?,?)",
+                  (at, "acme", "fatima.owner", "token.create", "tid-1",
+                   dumps({"roles": []}), audit.GENESIS, legacy))
+        c.execute("UPDATE audit_head SET hash=?, seq=seq+1 WHERE id=1", (legacy,))
+    audit.record(db, actor="fatima.owner", action="token.revoke",
+                 tenant_id="acme", target="tid-1", detail={})
+    assert audit.verify(db) == {"ok": True, "records": 2, "broken_at": None}
