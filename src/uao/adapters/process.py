@@ -84,7 +84,7 @@ class ProcessConnector(Connector):
                 _kill(proc)
                 await proc.wait()
                 raise UAOError(ErrorCategory.OUTPUT_INVALID,
-                               f"output exceeds {max_out} bytes", retryable=False)
+                               f"output exceeds {max_out} bytes", retryable=False) from None
             except asyncio.TimeoutError:
                 _kill(proc)
                 await proc.wait()
