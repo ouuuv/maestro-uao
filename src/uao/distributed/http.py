@@ -80,10 +80,34 @@ class Raw:
 
 def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exception], tuple[int, dict]] | None = None,
                 tls: dict | None = None, access_log: Callable[[str], None] | None = None) -> ThreadingHTTPServer:
+    handshake_timeout = float((tls or {}).get("handshake_timeout", 5.0))
+    if not (0 < handshake_timeout <= 60):
+        raise ValueError("tls handshake_timeout must be in (0, 60] seconds")
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "uao"
         sys_version = ""
+
+        def setup(self) -> None:
+            # A1378-C-005: the TLS handshake runs here, in this
+            # connection's own handler thread, never in the accept
+            # loop. The listening socket is wrapped with
+            # do_handshake_on_connect=False, so accept() returns the
+            # raw connection immediately; an idle or garbage peer can
+            # only stall its own thread, and only for
+            # handshake_timeout seconds.
+            # StreamRequestHandler.setup() sets self.connection =
+            # self.request, so the socket is self.request here.
+            if isinstance(self.request, ssl.SSLSocket):
+                self.request.settimeout(handshake_timeout)
+                try:
+                    self.request.do_handshake()
+                except (ssl.SSLError, OSError):
+                    self.request.close()
+                    raise ConnectionError("tls handshake failed or timed out") from None
+                self.request.settimeout(None)
+            super().setup()
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
             if access_log:
@@ -172,6 +196,17 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
         allow_reuse_address = True
         request_queue_size = 256
 
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            # A failed/timed-out handshake (or a peer vanishing
+            # mid-request) is routine hostile input, not a server
+            # fault: drop it without a traceback per connection.
+            # Anything else keeps the default loud behaviour.
+            import sys
+            exc = sys.exc_info()[1]
+            if isinstance(exc, (ConnectionError, ssl.SSLError, TimeoutError)):
+                return
+            super().handle_error(request, client_address)
+
     srv = Server((host, port), H)
     if tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -180,7 +215,10 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
         if tls.get("client_ca"):
             ctx.load_verify_locations(tls["client_ca"])
             ctx.verify_mode = ssl.CERT_REQUIRED if tls.get("require_client_cert", True) else ssl.CERT_OPTIONAL
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        # do_handshake_on_connect=False: accept() must not handshake
+        # (A1378-C-005); H.setup() handshakes per connection thread.
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True,
+                                     do_handshake_on_connect=False)
     return srv
 
 
