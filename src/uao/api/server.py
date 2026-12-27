@@ -170,6 +170,7 @@ invalid values refuse startup):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -507,7 +508,7 @@ class APIServer:
                 "UAO_API_TOKENS_FILE, not both")
         self._tokens_file = tokens_file if tokens_file is not None else (
             env_file if tokens is None and env_file else None)
-        self._tokens_stamp: tuple[int, int, int] | None = None
+        self._tokens_stamp: tuple[int, int, int, bytes] | None = None
         if self._tokens_file is not None:
             # Initial load failure refuses startup (fail closed); only a
             # later bad replacement keeps the last good set (see reload).
@@ -769,12 +770,22 @@ class APIServer:
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
         await asyncio.wait_for(w.drain(), self.write_timeout)
 
-    def _stamp_tokens_file(self) -> tuple[int, int, int] | None:
+    def _stamp_tokens_file(self) -> tuple[int, int, int, bytes] | None:
+        """Identity, metadata and content digest of the tokens file.
+
+        Metadata alone is not enough: a file rewritten with the same byte
+        length inside one mtime pulse (4 ms on ext4, coarser elsewhere), or
+        with its mtime restored, keeps ``(ino, mtime_ns, size)`` identical
+        and a revoked bearer token would keep authenticating. The digest is
+        what makes revocation unmissable.
+        """
         try:
             st = os.stat(self._tokens_file)  # type: ignore[arg-type]
+            with open(self._tokens_file, "rb") as fh:  # type: ignore[arg-type]
+                digest = hashlib.sha256(fh.read()).digest()
         except OSError:
             return None
-        return st.st_ino, st.st_mtime_ns, st.st_size
+        return st.st_ino, st.st_mtime_ns, st.st_size, digest
 
     def _reload_tokens_if_changed(self) -> None:
         """Hot rotation: re-read the tokens file when it changes.
