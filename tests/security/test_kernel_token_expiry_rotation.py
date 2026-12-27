@@ -188,6 +188,7 @@ def _write(path, text):
     # defeat the grain (A121-H04). The same-stamp case is covered
     # deterministically in test_kernel_token_revocation_stamp.py.
     path.write_text(text)
+    os.chmod(path, 0o600)  # A121-F-008: wider modes refuse startup
     st = path.stat()
     os.utime(path, (st.st_atime + 2, st.st_mtime + 2))
 
@@ -247,10 +248,12 @@ def test_tokens_file_initial_state_refuses_startup(tmp_path):
         APIServer(Orchestrator(), port=0, tokens_file=str(tmp_path / "nope"))
     empty = tmp_path / "empty.txt"
     empty.write_text("\n")
+    os.chmod(empty, 0o600)
     with pytest.raises(ValueError):  # empty file is not anonymous mode
         APIServer(Orchestrator(), port=0, tokens_file=str(empty))
     bad = tmp_path / "bad.txt"
     bad.write_text("tok:alice\n")
+    os.chmod(bad, 0o600)
     with pytest.raises(ValueError):
         APIServer(Orchestrator(), port=0, tokens_file=str(bad))
 

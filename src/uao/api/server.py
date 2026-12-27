@@ -73,7 +73,15 @@ authenticates), so a rotation file may keep listing the old token past
 its expiry; a server whose tokens have all expired is still token-mode,
 never anonymous ``local``. Setting both ``UAO_API_TOKENS`` and
 ``UAO_API_TOKENS_FILE``, or passing both ``tokens=`` and
-``tokens_file=``, refuses startup as ambiguous.
+``tokens_file=``, refuses startup as ambiguous. The tokens file holds
+bearer credentials, so on POSIX a file with any group/world permission
+bit (wider than 0600) refuses startup, and a rotation replacement that
+widens the mode is rejected like any other bad replacement (last good
+set stays in force) -- A121-F-008, fail closed. The documented escape
+for deployments whose secret mount cannot be 0600 is
+``allow_insecure_token_file_permissions=True`` (or
+``UAO_API_ALLOW_INSECURE_TOKEN_FILE_PERMISSIONS=1``), which starts with
+a warning instead; it waives the mode check only, never parsing.
 
 Read/control paths after creation are tenant-filtered (A23-H-003): workflow
 lists, events and pending approvals show only the token tenant's, and a
@@ -141,9 +149,27 @@ invalid values refuse startup):
 * JSON is strict (C-008): ``NaN``/``Infinity``/``-Infinity`` literals and
   overflowing exponents (``1e999``) are refused 400, and the numeric
   fields ``timeout``/``deadline``/``ttl`` must be positive and finite.
-* CSRF (A51-H03): only the anonymous mode needs it -- bearer tokens are
-  not ambient credentials, so a cross-site page cannot attach one and
-  token-mode requests are not Origin-gated. In anonymous mode a mutating
+* Auth-failure rate limit (A121-F-009): in token mode, failed
+  authentication (missing, unknown or expired bearer) is counted per
+  source address -- IPv6 sources bucketed by /64 so rotating the host
+  part does not reset the budget. After ``auth_failure_limit`` failures
+  (default 20) inside ``auth_failure_window_s`` (default 60 s), further
+  failures from that source answer 429 with ``Retry-After`` and an
+  ``auth_rate_limited`` audit event. A request carrying a valid token is
+  never punished: it succeeds from a limited source exactly as from a
+  fresh one, and its success does not reset the attacker's budget.
+  ``/health`` is exempt (it never authenticates). Declared residual:
+  sources behind one NAT/proxy address share a failure budget (valid
+  requests are unaffected), and the limit is per-process memory.
+* CSRF (A51-H03, A121-F-010): only the anonymous mode needs it -- bearer
+  tokens are not ambient credentials, so a cross-site page cannot attach
+  one and token-mode requests are not Origin-gated. The token-mode
+  bypass is intended and bounded by possession: a cross-site request
+  without a valid bearer (no header, an ambient cookie, a token in the
+  query/body, an attacker Host under DNS rebinding) answers 401 with no
+  side effect; only a caller who already holds the token passes, and a
+  browser attaching a custom Authorization header cross-site forces a
+  CORS preflight this server never answers affirmatively. In anonymous mode a mutating
   request (anything but GET/HEAD/OPTIONS) is refused 403 when
   ``Sec-Fetch-Site`` is ``cross-site`` (or ``same-site`` without a valid
   Origin), or when ``Origin`` is present and is not this server's own
@@ -170,6 +196,7 @@ invalid values refuse startup):
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import hmac
 import ipaddress
@@ -404,23 +431,45 @@ def _parse_token_entries(
 
 
 def _read_token_file(
-        path: str) -> dict[str, tuple[Principal, int | None]]:
+        path: str, allow_insecure_permissions: bool = False,
+) -> dict[str, tuple[Principal, int | None]]:
     """Parse a tokens file: one entry per line, or comma-separated.
 
     Blank lines are ignored; there is no comment syntax (a '#' line is a
     malformed entry and refuses, rather than being silently skipped).
-    An empty file refuses: it is never anonymous mode.
+    An empty file refuses: it is never anonymous mode. On POSIX a file
+    with any group/world permission bit refuses too (A121-F-008): it
+    holds bearer tokens, and warn-and-continue left them readable by
+    every local account. ``allow_insecure_permissions`` is the explicit
+    documented escape (secret mounts that cannot be 0600); it downgrades
+    the refusal to a warning and waives nothing else. The mode is read
+    from the opened descriptor, so the check binds to the file actually
+    parsed, not to a path swapped between stat and open.
     """
     try:
-        mode = os.stat(path).st_mode
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            mode = os.fstat(fd).st_mode
+            with os.fdopen(fd, encoding="utf-8") as fh:
+                fd = -1  # fdopen owns the descriptor now
+                text = fh.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
     except OSError as e:
         raise ValueError(f"cannot read API tokens file {path!r}: {e}") from None
-    if mode & 0o077:
+    if os.name == "posix" and mode & 0o077:
+        if not allow_insecure_permissions:
+            raise ValueError(
+                f"API tokens file {path!r} is group/world-accessible "
+                f"(mode {mode & 0o777:o}); it holds bearer tokens, "
+                "chmod 600 it or pass "
+                "allow_insecure_token_file_permissions=True explicitly")
         logging.getLogger("uao.api").warning(
             "API tokens file %r is group/world-accessible (mode %o); "
-            "it holds bearer tokens, chmod 600 it", path, mode & 0o777)
+            "it holds bearer tokens, chmod 600 it "
+            "(allow_insecure_token_file_permissions escape in force)",
+            path, mode & 0o777)
     entries = [e.strip() for chunk in text.splitlines()
                for e in chunk.split(",") if e.strip()]
     if not entries:
@@ -444,7 +493,11 @@ class APIServer:
                  read_timeout: float | None = None,
                  write_timeout: float | None = None,
                  tokens_file: str | None = None,
-                 clock: Callable[[], float] | None = None):
+                 allow_insecure_token_file_permissions: bool | None = None,
+                 auth_failure_limit: int | None = None,
+                 auth_failure_window_s: float | None = None,
+                 clock: Callable[[], float] | None = None,
+                 monotonic: Callable[[], float] | None = None):
         self.orch = orch
         self.host, self.port = host, port
         # Hardening limits: explicit argument > UAO_API_* env > default.
@@ -492,6 +545,35 @@ class APIServer:
         self.write_timeout = float(_check_limit(
             "write_timeout", write_timeout if write_timeout is not None else 30.0, 0.01, 3600))
         self._clock = clock if clock is not None else time.time
+        self._monotonic = monotonic if monotonic is not None else time.monotonic
+        # A121-F-008 escape: explicit argument > env > refuse. Only an
+        # unambiguous 1/true opens it; anything else set in the env is a
+        # configuration error, not a silent yes or no.
+        if allow_insecure_token_file_permissions is None:
+            raw_escape = os.environ.get(
+                "UAO_API_ALLOW_INSECURE_TOKEN_FILE_PERMISSIONS", "")
+            if raw_escape.strip().lower() in ("", "0", "false"):
+                allow_insecure_token_file_permissions = False
+            elif raw_escape.strip().lower() in ("1", "true"):
+                allow_insecure_token_file_permissions = True
+            else:
+                raise ValueError(
+                    "UAO_API_ALLOW_INSECURE_TOKEN_FILE_PERMISSIONS must be "
+                    "1/true or 0/false")
+        self._allow_insecure_token_file_permissions = bool(
+            allow_insecure_token_file_permissions)
+        # A121-F-009 per-source auth-failure budget.
+        self.auth_failure_limit = int(_check_limit(
+            "auth_failure_limit",
+            auth_failure_limit if auth_failure_limit is not None
+            else _env_number("UAO_API_AUTH_FAILURE_LIMIT", 20, int),
+            1, 100_000))
+        self.auth_failure_window_s = float(_check_limit(
+            "auth_failure_window_s",
+            auth_failure_window_s if auth_failure_window_s is not None
+            else _env_number("UAO_API_AUTH_FAILURE_WINDOW_S", 60.0, float),
+            0.01, 86_400))
+        self._auth_failures: dict[str, deque[float]] = {}
         # Token source: exactly one of tokens= / tokens_file= / the two
         # environment variables. Two sources at once is ambiguous about
         # which set rotation edits, so it refuses startup. An explicit
@@ -508,11 +590,13 @@ class APIServer:
                 "UAO_API_TOKENS_FILE, not both")
         self._tokens_file = tokens_file if tokens_file is not None else (
             env_file if tokens is None and env_file else None)
-        self._tokens_stamp: tuple[int, int, int, bytes] | None = None
+        self._tokens_stamp: tuple[int, int, int, int, bytes] | None = None
         if self._tokens_file is not None:
             # Initial load failure refuses startup (fail closed); only a
             # later bad replacement keeps the last good set (see reload).
-            self.tokens = _read_token_file(self._tokens_file)
+            self.tokens = _read_token_file(
+                self._tokens_file,
+                self._allow_insecure_token_file_permissions)
             self._tokens_stamp = self._stamp_tokens_file()
         elif tokens is None:
             env = os.environ.get("UAO_API_TOKENS", "")
@@ -650,10 +734,11 @@ class APIServer:
                 except (asyncio.IncompleteReadError, ConnectionError):
                     break
                 first = False
-                status, payload, ctype = await self._route(
+                status, payload, ctype, extra = await self._route(
                     method, target, headers, body, version=version, peer=peer_host)
                 close = self._wants_close(version, headers)
-                await self._send(writer, status, payload, ctype, close=close)
+                await self._send(writer, status, payload, ctype, close=close,
+                                 extra_headers=extra)
                 if close:
                     break
         except TimeoutError:
@@ -755,7 +840,8 @@ class APIServer:
             raise _Reject(408, "body_timeout", "request timeout") from None
 
     async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any,
-                    ctype: str = "application/json", close: bool = False) -> None:
+                    ctype: str = "application/json", close: bool = False,
+                    extra_headers: dict[str, str] | None = None) -> None:
         data = payload.encode() if isinstance(payload, str) else json.dumps(
             payload, default=str, allow_nan=False).encode()
         reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request",
@@ -765,12 +851,13 @@ class APIServer:
                   429: "Too Many Requests", 431: "Request Header Fields Too Large",
                   500: "Internal Server Error", 503: "Service Unavailable"}.get(status, "OK")
         conn = "Connection: close\r\n" if close else ""
+        extra = "".join(f"{k}: {v}\r\n" for k, v in (extra_headers or {}).items())
         w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
-                f"Content-Length: {len(data)}\r\n{conn}"
+                f"Content-Length: {len(data)}\r\n{conn}{extra}"
                 f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
         await asyncio.wait_for(w.drain(), self.write_timeout)
 
-    def _stamp_tokens_file(self) -> tuple[int, int, int, bytes] | None:
+    def _stamp_tokens_file(self) -> tuple[int, int, int, int, bytes] | None:
         """Identity, metadata and content digest of the tokens file.
 
         Metadata alone is not enough: a file rewritten with the same byte
@@ -785,7 +872,10 @@ class APIServer:
                 digest = hashlib.sha256(fh.read()).digest()
         except OSError:
             return None
-        return st.st_ino, st.st_mtime_ns, st.st_size, digest
+        # st_mode is in the stamp (A121-F-008): chmod 644->600 on
+        # unchanged content must be seen so a fixed file is picked up,
+        # and 600->644 must be seen so the widened file is rejected.
+        return st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, digest
 
     def _reload_tokens_if_changed(self) -> None:
         """Hot rotation: re-read the tokens file when it changes.
@@ -808,7 +898,9 @@ class APIServer:
             if stamp is None:
                 raise ValueError(
                     f"API tokens file {self._tokens_file!r} is missing")
-            fresh = _read_token_file(self._tokens_file)
+            fresh = _read_token_file(
+                self._tokens_file,
+                self._allow_insecure_token_file_permissions)
         except ValueError as e:
             logging.getLogger("uao.api").error(
                 "API token reload failed, keeping last good set: %s", e)
@@ -932,22 +1024,76 @@ class APIServer:
             return "csrf_origin"
         return None
 
+    @staticmethod
+    def _auth_source_key(peer: str | None) -> str:
+        """Rate-limit bucket for a source address (A121-F-009).
+
+        IPv6 sources bucket by /64: a host that can rotate its low 64
+        bits must not mint a fresh failure budget per address. IPv4 is
+        exact; an unparseable peer shares one bucket rather than none.
+        """
+        if not peer:
+            return "unknown"
+        try:
+            ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return "unknown"
+        if isinstance(ip, ipaddress.IPv6Address):
+            return str(ipaddress.ip_network(f"{peer}/64", strict=False))
+        return peer
+
+    def _record_auth_failure(self, peer: str | None) -> int | None:
+        """Count one failed authentication; Retry-After seconds if limited.
+
+        Only failures are counted and success neither counts nor clears
+        the bucket, so a valid request is never punished and cannot be
+        used to hand an attacker sharing the source a fresh budget.
+        """
+        now = self._monotonic()
+        key = self._auth_source_key(peer)
+        bucket = self._auth_failures.get(key)
+        if bucket is None:
+            if len(self._auth_failures) >= 10_000:
+                # Bound memory under source rotation: drop buckets whose
+                # failures have all aged out, then the stalest bucket.
+                for k in [k for k, b in self._auth_failures.items()
+                          if not b or now - b[-1] >= self.auth_failure_window_s]:
+                    del self._auth_failures[k]
+                if len(self._auth_failures) >= 10_000:
+                    stalest = min(self._auth_failures,
+                                  key=lambda k: self._auth_failures[k][-1])
+                    del self._auth_failures[stalest]
+            bucket = self._auth_failures[key] = deque()
+        cutoff = now - self.auth_failure_window_s
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        bucket.append(now)
+        if len(bucket) > self.auth_failure_limit:
+            return max(1, math.ceil(bucket[0] + self.auth_failure_window_s - now))
+        return None
+
     async def _route(self, method: str, target: str, headers: dict[str, str], body: bytes,
-                     version: str = "HTTP/1.1", peer: str | None = None) -> tuple[int, Any, str]:
+                     version: str = "HTTP/1.1", peer: str | None = None,
+                     ) -> tuple[int, Any, str, dict[str, str]]:
         url = urllib.parse.urlsplit(target)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
         qs = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         csrf = self._csrf_rejection(method, headers, version)
         if csrf is not None:
             self._audit(csrf, 403, method, target, peer=peer)
-            return 403, {"error": "forbidden"}, "application/json"
+            return 403, {"error": "forbidden"}, "application/json", {}
         if parts == ["health"]:
-            return 200, {"status": "ok"}, "application/json"
+            return 200, {"status": "ok"}, "application/json", {}
         principal, auth_reason = self._authenticate(headers)
         if principal is None:
+            retry_after = self._record_auth_failure(peer)
+            if retry_after is not None:
+                self._audit("auth_rate_limited", 429, method, target, peer=peer)
+                return (429, {"error": "too many failed authentication attempts"},
+                        "application/json", {"Retry-After": str(retry_after)})
             self._audit(auth_reason or "unauthorized", 401, method, target,
                         peer=peer)
-            return 401, {"error": "unauthorized"}, "application/json"
+            return 401, {"error": "unauthorized"}, "application/json", {}
         actor, tenant, scopes = principal.actor, principal.tenant, principal.scopes
 
         def _reject_constant(_name: str) -> Any:
@@ -974,11 +1120,11 @@ class APIServer:
         except (json.JSONDecodeError, ValueError, RecursionError):
             self._audit("invalid_json", 400, method, target, tenant=tenant,
                         actor=actor, peer=peer)
-            return 400, {"error": "invalid JSON"}, "application/json"
+            return 400, {"error": "invalid JSON"}, "application/json", {}
         if not isinstance(data, dict):
             self._audit("invalid_json", 400, method, target, tenant=tenant,
                         actor=actor, peer=peer)
-            return 400, {"error": "invalid JSON"}, "application/json"
+            return 400, {"error": "invalid JSON"}, "application/json", {}
         for field in ("timeout", "deadline", "ttl"):
             value = data.get(field)
             if value is not None and (isinstance(value, bool)
@@ -987,7 +1133,7 @@ class APIServer:
                 self._audit("invalid_numeric_field", 400, method, target,
                             tenant=tenant, actor=actor, peer=peer)
                 return 400, {"error": f"{field} must be a positive finite number"}, \
-                    "application/json"
+                    "application/json", {}
         o = self.orch
         required = required_scope(method, parts, data)
         # State and approval-decide routes enforce their scope in the core
@@ -1008,43 +1154,43 @@ class APIServer:
                 logging.getLogger("uao.api").exception(
                     "audit emit failed for scope_denied")
             return 403, {"error": "missing required scope",
-                         "scope": required}, "application/json"
+                         "scope": required}, "application/json", {}
         try:
             if parts == ["metrics"]:
-                return 200, o.metrics.prometheus(), "text/plain; version=0.0.4"
+                return 200, o.metrics.prometheus(), "text/plain; version=0.0.4", {}
             if parts == ["stats"]:
                 st = o.stats()
                 st["workflows"] = sum(1 for r in o.runs() if r.tenant == tenant)
                 st["pending_approvals"] = sum(
                     1 for a in o.policy.approvals("PENDING") if a.tenant == tenant)
                 st["capabilities"] = o.registry.count_visible(tenant)  # O(1), H-003
-                return 200, st, "application/json"
+                return 200, st, "application/json", {}
             if parts and parts[0] == "capabilities":
                 if len(parts) == 1 and method == "GET":
                     try:
                         offset = int(qs.get("offset", 0))
                         limit = min(int(qs.get("limit", 50)), 1000)
                     except ValueError:
-                        return 400, {"error": "offset/limit must be integers"}, "application/json"
+                        return 400, {"error": "offset/limit must be integers"}, "application/json", {}
                     if offset < 0 or limit < 0 or offset > 10_000:
-                        return 400, {"error": "offset must be 0..10000, limit >= 0"}, "application/json"
+                        return 400, {"error": "offset must be 0..10000, limit >= 0"}, "application/json", {}
                     # Bounded scan (H-003): never materialize the whole registry.
                     visible, total, truncated = o.registry.search_visible(
                         tenant, kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
                         text=qs.get("q"), offset=offset, limit=limit)
                     return 200, {"items": [r.to_dict() for r in visible], "total": total,
-                                 "truncated": truncated}, "application/json"
+                                 "truncated": truncated}, "application/json", {}
                 if len(parts) == 1 and method == "POST":
                     # Lifecycle owner is the token's tenant, never a
                     # manifest/body-declared owner (A238-C-002).
                     rec = o.registry.register(data["manifest"], actor=actor,
                                               owner_tenant=tenant, scopes=scopes)
-                    return 201, rec.to_dict(), "application/json"
+                    return 201, rec.to_dict(), "application/json", {}
                 if len(parts) == 2 and method == "GET":
                     rec = o.registry.get(parts[1])
                     if rec.tenants is not None and tenant not in rec.tenants:
-                        return 404, {"error": "capability not found"}, "application/json"
-                    return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json"
+                        return 404, {"error": "capability not found"}, "application/json", {}
+                    return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json", {}
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
                                                 tenant=tenant, scopes=scopes,
@@ -1054,24 +1200,24 @@ class APIServer:
                                                 approval_ref=data.get("approval_ref"))
                     if rec.state is not LifecycleState.ACTIVE:
                         await o.pool.evict(rec.key)
-                    return 200, rec.to_dict(), "application/json"
+                    return 200, rec.to_dict(), "application/json", {}
             if parts == ["invoke"] and method == "POST":
                 if data.get("tenant", tenant) != tenant:
                     self._audit("tenant_mismatch", 403, method, target, tenant=tenant,
                                 actor=actor, peer=peer)
                     return 403, {"error": "tenant is bound to the API token; "
-                                          "cross-tenant access denied"}, "application/json"
+                                          "cross-tenant access denied"}, "application/json", {}
                 body_key, header_key = data.get("idempotency_key"), headers.get("idempotency-key")
                 if body_key and header_key and body_key != header_key:
                     self._audit("idempotency_key_mismatch", 400, method, target,
                                 tenant=tenant, actor=actor, peer=peer)
-                    return 400, {"error": "conflicting idempotency keys"}, "application/json"
+                    return 400, {"error": "conflicting idempotency keys"}, "application/json", {}
                 if "approval_id" in data and (not isinstance(data["approval_id"], str)
                                               or not APPROVAL_ID_RE.match(data["approval_id"])):
                     self._audit("invalid_approval_id", 400, method, target,
                                 tenant=tenant, actor=actor, peer=peer)
                     return 400, {"error": "approval_id must be a server-issued "
-                                          "approval handle"}, "application/json"
+                                          "approval handle"}, "application/json", {}
                 q = Query(**data["query"]) if data.get("query") else None
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=tenant, actor=actor,
@@ -1079,24 +1225,24 @@ class APIServer:
                                      timeout=data.get("timeout"), actor_id=actor,
                                      scopes=scopes,
                                      approval_id=data.get("approval_id"))
-                return 200, env.to_dict(), "application/json"
+                return 200, env.to_dict(), "application/json", {}
             if parts and parts[0] == "workflows":
                 if len(parts) == 1 and method == "POST":
                     if data.get("tenant", tenant) != tenant:
                         self._audit("tenant_mismatch", 403, method, target, tenant=tenant,
                                     actor=actor, peer=peer)
                         return 403, {"error": "tenant is bound to the API token; "
-                                              "cross-tenant access denied"}, "application/json"
+                                              "cross-tenant access denied"}, "application/json", {}
                     run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=tenant,
                                          actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"),
                                          scopes=scopes)
                     if data.get("wait"):
                         await run.done.wait()
-                    return 202, run.to_dict(include_plan=False), "application/json"
+                    return 202, run.to_dict(include_plan=False), "application/json", {}
                 if len(parts) == 1:
                     own = [r for r in o.runs() if r.tenant == tenant]
                     return 200, {"items": [{"id": r.id, "status": r.status.value, "goal": r.plan.goal}
-                                           for r in own[-500:]]}, "application/json"
+                                           for r in own[-500:]]}, "application/json", {}
                 run = o.get_run(parts[1])
                 if len(parts) == 3 and parts[2] == "resume" and method == "POST":
                     # Tenant check before resuming, from the live run or its
@@ -1104,33 +1250,33 @@ class APIServer:
                     owner = run.tenant if run is not None else (
                         (o.store.get("workflow", parts[1]) or {}).get("tenant"))
                     if owner != tenant:
-                        return 404, {"error": "workflow not found"}, "application/json"
+                        return 404, {"error": "workflow not found"}, "application/json", {}
                     run = await o.resume(parts[1])
-                    return 202, run.to_dict(include_plan=False), "application/json"
+                    return 202, run.to_dict(include_plan=False), "application/json", {}
                 if run is None or run.tenant != tenant:
-                    return 404, {"error": "workflow not found"}, "application/json"
+                    return 404, {"error": "workflow not found"}, "application/json", {}
                 if len(parts) == 2:
-                    return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json"
+                    return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json", {}
                 if parts[2] == "cancel" and method == "POST":
-                    return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json"
+                    return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json", {}
             if parts == ["approvals"]:
                 if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
                     return 405, {"error": "method not allowed: GET /approvals lists pending, "
-                                          "POST /approvals/{id} decides"}, "application/json"
+                                          "POST /approvals/{id} decides"}, "application/json", {}
                 return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")
-                                       if a.tenant == tenant]}, "application/json"
+                                       if a.tenant == tenant]}, "application/json", {}
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
                 if not isinstance(data.get("grant"), bool):
-                    return 400, {"error": "grant (bool) is required"}, "application/json"
+                    return 400, {"error": "grant (bool) is required"}, "application/json", {}
                 try:
                     approval = o.policy.get_approval(parts[1])
                 except KeyError:
                     approval = None
                 if approval is None or approval.tenant != tenant:
-                    return 404, {"error": "approval not found"}, "application/json"
+                    return 404, {"error": "approval not found"}, "application/json", {}
                 o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600),
                           scopes=scopes)
-                return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json"
+                return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json", {}
             if parts == ["events"]:
                 n = min(int(qs.get("n", 100)), 5000)
                 evs = []
@@ -1145,16 +1291,16 @@ class APIServer:
                     if len(evs) >= n:
                         break
                 evs.reverse()
-                return 200, {"items": [e.to_dict() for e in evs]}, "application/json"
-            return 404, {"error": "not found"}, "application/json"
+                return 200, {"items": [e.to_dict() for e in evs]}, "application/json", {}
+            return 404, {"error": "not found"}, "application/json", {}
         except UAOError as e:
             code = {"SECURITY_BLOCK": 403, "AUTHORIZATION": 403, "RATE_LIMITED": 429}.get(e.category.value, 400)
             if e.code in ("capability_not_found", "workflow_not_found"):
                 code = 404
             if e.code == "idempotency_conflict":
                 code = 409
-            return code, {"error": e.info().to_dict()}, "application/json"
+            return code, {"error": e.info().to_dict()}, "application/json", {}
         except PermissionError:
-            return 403, {"error": "forbidden"}, "application/json"
+            return 403, {"error": "forbidden"}, "application/json", {}
         except (KeyError, ValueError, TypeError):
-            return 400, {"error": "bad request"}, "application/json"
+            return 400, {"error": "bad request"}, "application/json", {}

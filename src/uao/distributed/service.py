@@ -66,6 +66,9 @@ class Config:
     retry_base_s: float = 0.2
     retry_max_s: float = 30.0
     allow_private_webhooks: bool = False
+    # Extra public ports webhooks may use beyond 80/443 (A121-F-005);
+    # enumerated by the operator, never by the subscription request.
+    webhook_allowed_ports: tuple[int, ...] = ()
     outbox_backoff_s: float = 0.5
     # HMAC key shared with OT gateways to sign dual-approval execution grants (ADR-0017). None => OT writes are
     # refused at submission (fail closed). Loaded from a file by the control plane; never logged.
