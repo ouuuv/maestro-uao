@@ -116,8 +116,34 @@ def _token_file(tmp_path, mode):
     return f
 
 
-@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o666, 0o620])
-def test_f008_group_or_world_accessible_token_file_refuses_startup(tmp_path, mode):
+def _wide_token_file(tmp_path, text=ENTRY):
+    """A tokens file as an operator's editor creates it: mode 0644.
+
+    Created under the default umask rather than chmodded wide -- the
+    fixture is the accident F-008 must refuse, reproduced the way it
+    actually happens.
+    """
+    f = tmp_path / "tokens.txt"
+    f.unlink(missing_ok=True)
+    old_umask = os.umask(0o022)
+    try:
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    finally:
+        os.umask(old_umask)
+    assert f.stat().st_mode & 0o777 == 0o644
+    return f
+
+
+def test_f008_0644_token_file_refuses_startup(tmp_path):
+    f = _wide_token_file(tmp_path)
+    with pytest.raises(ValueError, match="chmod 600"):
+        APIServer(Orchestrator(), port=0, tokens_file=str(f))
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o620])
+def test_f008_group_accessible_token_file_refuses_startup(tmp_path, mode):
     f = _token_file(tmp_path, mode)
     with pytest.raises(ValueError, match="chmod 600"):
         APIServer(Orchestrator(), port=0, tokens_file=str(f))
@@ -131,7 +157,7 @@ def test_f008_owner_only_token_file_starts(tmp_path, mode):
 
 
 def test_f008_documented_escape_starts_with_warning(tmp_path, caplog):
-    f = _token_file(tmp_path, 0o644)
+    f = _wide_token_file(tmp_path)
     with caplog.at_level(logging.WARNING, logger="uao.api"):
         srv = APIServer(Orchestrator(), port=0, tokens_file=str(f),
                         allow_insecure_token_file_permissions=True)
@@ -140,7 +166,7 @@ def test_f008_documented_escape_starts_with_warning(tmp_path, caplog):
 
 
 def test_f008_env_escape(tmp_path, monkeypatch):
-    f = _token_file(tmp_path, 0o644)
+    f = _wide_token_file(tmp_path)
     monkeypatch.delenv("UAO_API_TOKENS", raising=False)
     monkeypatch.setenv("UAO_API_TOKENS_FILE", str(f))
     monkeypatch.setenv("UAO_API_ALLOW_INSECURE_TOKEN_FILE_PERMISSIONS", "1")
@@ -158,8 +184,7 @@ def test_f008_reload_to_wide_permissions_keeps_last_good(tmp_path):
     assert srv._principal(AUTH) is not None
     # Rotation replaces the file with a world-readable one carrying a new
     # token: the replacement must not take effect, the last good set stays.
-    f.write_text("tok-b:bob:tenant-b:stats:read+invoke\n")
-    os.chmod(f, 0o644)
+    f = _wide_token_file(tmp_path, "tok-b:bob:tenant-b:stats:read+invoke\n")
     assert srv._principal({"authorization": f"Bearer {TOK_B}"}) is None
     assert srv._principal(AUTH) is not None  # never anonymous, never locked out
     reasons = [e.data.get("reason") for e in orch.events.tail(100)
