@@ -127,9 +127,7 @@ def _wide_token_file(tmp_path, text=ENTRY):
     f.unlink(missing_ok=True)
     old_umask = os.umask(0o022)
     try:
-        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        f.write_text(text)  # default creation mode & ~umask == 0644
     finally:
         os.umask(old_umask)
     assert f.stat().st_mode & 0o777 == 0o644
