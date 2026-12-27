@@ -21,13 +21,13 @@ from uao.api.server import ROUTE_SCOPES, required_scope
 from uao.core.scopes import ALL_SCOPES
 from uao.core.types import LifecycleState, UAOError
 
-ALL = "read+invoke+capability:write+capability:activate+approval:decide+stats:read"
+ALL = "read+invoke+capability:write+capability:activate+capability:inspect+approval:decide+stats:read"
 TOKENS = [
     f"tok-admin:alice:tenant-a:{ALL}",
     "tok-reader:reader:tenant-a:read",
     "tok-invoker:invoker:tenant-a:invoke",
     "tok-writer:writer:tenant-a:read+capability:write",
-    "tok-activator:activator:tenant-a:read+capability:activate",
+    "tok-activator:activator:tenant-a:read+capability:activate+capability:inspect",
     "tok-approver:approver:tenant-a:read+approval:decide",
     "tok-stats:stats:tenant-a:stats:read",
     "tok-b:bob:tenant-b:read+invoke",
@@ -109,7 +109,9 @@ def test_route_scope_table_is_complete():
         ("POST", "/approvals/{id}"): ["approvals", "apr_1"],
         ("GET", "/events"): ["events"],
     }
-    assert set(ROUTE_SCOPES) == set(examples) | {("POST", "/capabilities/{key}/state")}
+    assert set(ROUTE_SCOPES) == set(examples) | {
+        ("POST", "/capabilities/{key}/state"),
+        ("POST", "/capabilities/{key}/evidence")}
     for (method, route), parts in examples.items():
         assert required_scope(method, parts) == ROUTE_SCOPES[(method, route)]
         assert ROUTE_SCOPES[(method, route)] in ALL_SCOPES
@@ -118,6 +120,10 @@ def test_route_scope_table_is_complete():
     assert required_scope("POST", state, {"to": "REVOKED"}) == "capability:write"
     assert required_scope("POST", state, {"to": "ACTIVE"}) == "capability:activate"
     assert required_scope("POST", state, {"to": "TESTED"}) == "capability:activate"
+    evidence = ["capabilities", "upper@1.0.0", "evidence"]
+    assert required_scope("POST", evidence, {"kind": "inspection"}) == "capability:inspect"
+    assert required_scope("POST", evidence, {"kind": "approval"}) == "approval:decide"
+    assert required_scope("POST", evidence, {"kind": "bogus"}) is None
     assert required_scope("GET", ["health"]) is None
     assert required_scope("GET", ["nope"]) is None
 
@@ -331,10 +337,20 @@ async def test_registrar_cannot_activate_own_gated_capability():
             _call, base, "POST", "/capabilities/gated-net@1.0.0/state",
             {"to": "TESTED", "evidence_ref": evidence}, "tok-admin")
         assert code == 403
-        # A different actor with capability:activate can.
+        # A fabricated digest-citing string from a second actor cannot
+        # (A1378-C-003); a server-issued record by that actor can.
         code, _ = await asyncio.to_thread(
             _call, base, "POST", "/capabilities/gated-net@1.0.0/state",
             {"to": "TESTED", "evidence_ref": evidence}, "tok-activator")
+        assert code == 403
+        code, body = await asyncio.to_thread(
+            _call, base, "POST", "/capabilities/gated-net@1.0.0/evidence",
+            {"kind": "inspection", "note": "inspected"}, "tok-activator")
+        assert code == 201
+        record_id = json.loads(body)["record_id"]
+        code, _ = await asyncio.to_thread(
+            _call, base, "POST", "/capabilities/gated-net@1.0.0/state",
+            {"to": "TESTED", "evidence_ref": record_id}, "tok-activator")
         assert code == 200
     finally:
         await srv.stop(); await orch.close()

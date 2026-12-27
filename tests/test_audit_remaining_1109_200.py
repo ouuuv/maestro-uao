@@ -432,17 +432,19 @@ def test_h004_registrar_cannot_self_approve_with_valid_refs():
         orch.registry.transition(rec.key, LifecycleState.TESTED, actor="alice",
                                  evidence_ref=f"ev:{digest}")
     assert e.value.code == "self_approval"
+    ev = orch.registry.record_evidence(rec.key, "inspection", actor="bob", note="ev")
     orch.registry.transition(rec.key, LifecycleState.TESTED, actor="bob",
-                             evidence_ref=f"ev:{digest}")
+                             evidence_ref=ev["record_id"])
+    ap = orch.registry.record_evidence(rec.key, "approval", actor="bob", note="ap")
     with pytest.raises(UAOError) as e:
         orch.registry.transition(rec.key, LifecycleState.APPROVED, actor="alice",
-                                 approval_ref=f"ap:{digest}")
+                                 approval_ref=ap["record_id"])
     assert e.value.code == "self_approval"
     orch.registry.transition(rec.key, LifecycleState.APPROVED, actor="bob",
-                             approval_ref=f"ap:{digest}")
+                             approval_ref=ap["record_id"])
     with pytest.raises(UAOError) as e:
         orch.registry.transition(rec.key, LifecycleState.ACTIVE, actor="alice",
-                                 approval_ref=f"ap:{digest}")
+                                 approval_ref=ap["record_id"])
     assert e.value.code == "self_approval"
 
 

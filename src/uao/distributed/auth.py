@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .db import Database, dumps, loads
-from .identity import SAFETY_ROLES
+from .identity import PROOF_REQUIRED_ROLES, SAFETY_ROLES
 from .secrets import new_token, token_hash
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
@@ -63,12 +63,13 @@ class Principal:
 
     @property
     def effective_roles(self) -> tuple[str, ...]:
-        """Safety roles require a person binding: a legacy/service token that
-        carries facility_owner/safety_officer on paper is denied them here,
-        at the single point every request passes through."""
+        """Proof-required roles require a person binding: a legacy/service
+        token that carries facility_owner/safety_officer/approver on paper
+        is denied them here, at the single point every request passes
+        through (A1378-C-004: pre-fix approver aliases lose the role)."""
         if self.person_id:
             return self.roles
-        return tuple(r for r in self.roles if r not in SAFETY_ROLES)
+        return tuple(r for r in self.roles if r not in PROOF_REQUIRED_ROLES)
 
     @property
     def is_platform_admin(self) -> bool:
@@ -134,11 +135,12 @@ def create_api_token(db: Database, *, token_id: str, tenant_id: str, principal: 
         raise AuthError(400, "unknown_role", f"unknown roles {unknown}")
     if "platform_admin" in roles and tenant_id != "*":
         raise AuthError(400, "invalid_role", "platform_admin must use tenant '*'")
-    if set(roles) & SAFETY_ROLES and not person_id:
+    if set(roles) & PROOF_REQUIRED_ROLES and not person_id:
         # Defence in depth below the HTTP proof check: no code path may store
-        # a usable safety token without an enrolled person behind it.
+        # a usable safety/approver token without an enrolled person behind it.
         raise AuthError(403, "person_proof_required",
-                        "safety roles require an enrolled person_id with person-held proof")
+                        "safety/approver roles require an enrolled person_id "
+                        "with person-held proof")
     if (kind == "service" or principal.startswith("svc:")) and \
             (person_id or set(roles) & (SAFETY_ROLES | {"approver", "tenant_admin", "platform_admin"})):
         raise AuthError(403, "service_role_forbidden",

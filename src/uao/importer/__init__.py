@@ -239,17 +239,22 @@ class Importer:
         """Record a passing contract/sandbox test (see :func:`uao.testing.contract_test`)."""
         if not evidence:
             raise UAOError(ErrorCategory.INVALID_INPUT, "test evidence is required", retryable=False)
-        digest = self.registry.manifest(key).digest
+        # A1378-C-003: evidence is a server-issued record, not a string
+        # citing the digest; the free text rides as the record's note.
+        record = self.registry.record_evidence(key, "inspection", actor=actor,
+                                               note=evidence[:2000])
         self.registry.transition(key, L.TESTED, actor=actor, reason=evidence,
-                                 evidence_ref=f"{evidence} [{digest}]")
+                                 evidence_ref=record["record_id"])
 
     def approve(self, key: str, *, approver: str) -> None:
         rep = next((r for r in self.reports.values() if r.manifest_key == key), None)
         if rep and rep.actor == approver:
             raise PermissionError("the importer cannot approve their own import")
-        digest = self.registry.manifest(key).digest
-        ref = (f"import:{rep.import_id}" if rep else f"manual:{approver}") + f" [{digest}]"
-        self.registry.transition(key, L.APPROVED, actor=approver, reason="approved", approval_ref=ref)
+        note = f"import:{rep.import_id}" if rep else f"manual:{approver}"
+        record = self.registry.record_evidence(key, "approval", actor=approver,
+                                               note=note)
+        self.registry.transition(key, L.APPROVED, actor=approver, reason="approved",
+                                 approval_ref=record["record_id"])
 
     def activate(self, key: str, *, actor: str) -> None:
         self.registry.transition(key, L.ACTIVE, actor=actor, reason="activated")

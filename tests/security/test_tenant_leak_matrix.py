@@ -46,16 +46,18 @@ COVERED_ROUTES = {
     ("GET", "/health"), ("GET", "/stats"), ("GET", "/metrics"),
     ("GET", "/capabilities"), ("GET", "/capabilities/{key}"),
     ("POST", "/capabilities"), ("POST", "/capabilities/{key}/state"),
+    ("POST", "/capabilities/{key}/evidence"),
     ("POST", "/invoke"), ("POST", "/workflows"), ("GET", "/workflows"),
     ("GET", "/workflows/{id}"), ("POST", "/workflows/{id}/cancel"),
     ("POST", "/workflows/{id}/resume"), ("GET", "/approvals"),
     ("POST", "/approvals/{id}"), ("GET", "/events"),
 }
-KNOWN_SEGMENTS = {"approvals", "cancel", "capabilities", "events", "health",
-                  "invoke", "metrics", "resume", "state", "stats", "workflows"}
+KNOWN_SEGMENTS = {"approvals", "cancel", "capabilities", "events", "evidence",
+                  "health", "invoke", "metrics", "resume", "state", "stats",
+                  "workflows"}
 # AST count of `parts`-comparison branches in _route at audit-238 A-01
 # introduction. A new branch changes it and forces a coverage decision.
-KNOWN_PARTS_BRANCHES = 21
+KNOWN_PARTS_BRANCHES = 23
 
 
 def test_route_inventory_is_fully_covered():
@@ -180,6 +182,12 @@ async def test_tenant_b_leaks_nothing_on_any_route():
                              route=("POST", "/capabilities/{key}/state"), forbid=markers)
         assert code == 404
         assert orch.registry.get("a-only@1.0.0").state.value == "ACTIVE"
+        code, _ = await call("POST", "/capabilities/a-only@1.0.0/evidence",
+                             {"kind": "inspection", "note": "b-attack"},
+                             route=("POST", "/capabilities/{key}/evidence"),
+                             forbid=markers)
+        assert code == 404  # hidden capability: evidence route hides too
+        assert orch.registry._evidence == {}
         # The denied attempt is audited to A (victim-visible), not to B.
         code, body = await call("GET", "/events?type=capability.state_change_denied", token="tok-a")
         denied = json.loads(body)["items"]

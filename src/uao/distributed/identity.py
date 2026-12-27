@@ -1,4 +1,4 @@
-"""Person-held proof for safety roles (A1109 H-005/H-008).
+"""Person-held proof for safety and approver roles (A1109 H-005/H-008, A1378-C-004).
 
 Threat model: one ``tenant_admin`` (or its stolen token) inside one tenant.
 Separation of duties that compares principal *names* proves nothing when
@@ -29,7 +29,11 @@ from typing import Any
 
 SAFETY_ROLES = frozenset({"facility_owner", "safety_officer"})
 #: Roles that may never be held by a service token or a person-less token.
-PROOF_REQUIRED_ROLES = SAFETY_ROLES
+#: A1378-C-004 adds ``approver``: a tenant admin minting a free-name
+#: approver alias defeated separation of duties exactly as safety aliases
+#: did before H-005/H-008. Safety TTL caps stay safety-only; an approver
+#: token TTL policy is an owner decision, not invented here.
+PROOF_REQUIRED_ROLES = SAFETY_ROLES | {"approver"}
 MIN_RSA_BITS = 2048
 PROOF_MAX_AGE_S = 300.0
 SAFETY_TOKEN_DEFAULT_TTL_S = 86_400.0

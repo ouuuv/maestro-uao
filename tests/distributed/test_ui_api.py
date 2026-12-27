@@ -226,8 +226,8 @@ def _api_errors(pg) -> list[str]:
 def test_browser_operator_actions_reach_the_api(cluster, page):
     w = cluster.worker("acme", ["echo", "sleep"], concurrency=2)
     node_id = wait_for(lambda: w.node_id, 15, msg="enrolled")
-    op_token = cluster.admin.post("/v1/admin/tokens", {"tenant_id": "acme", "principal": "olivia",
-                                                       "roles": ["operator", "approver"]})["token"]
+    # A1378-C-004: approver tokens are person-bound; mint via harness.
+    op_token = cluster.token("acme", ["operator", "approver"], principal="olivia").token
     op = cluster.token("acme", ["operator", "approver", "submitter"])
     long_wf = op.post("/v1/workflows", {"name": "long", "tasks": [
         {"name": "s", "capability": "sleep", "input": {"seconds": 60}}]})["workflow_id"]

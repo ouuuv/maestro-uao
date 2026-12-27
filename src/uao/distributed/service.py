@@ -26,6 +26,7 @@ from typing import Any, Callable
 from . import audit, grants, limits
 from .auth import AuthError, Principal, require, scope_tenant
 from .db import Cursor, Database, dumps, loads
+from .identity import PROOF_REQUIRED_ROLES
 from .partitions import FencedError, PartitionLeases
 from .secrets import new_token, redact, token_hash
 
@@ -828,12 +829,32 @@ class Service:
                 raise ApiError(409, "command_mismatch", "approval is bound to a different command")
             req = loads(a["required"], {})
             roles_needed_pre: list[str] = list(req.get("roles") or ["approver"])
-            if set(roles_needed_pre) & {"facility_owner", "safety_officer"} and not p.person_id:
-                # Safety decisions require an enrolled person, not a name a
-                # tenant admin minted (H-005/H-008). Legacy tokens are denied
-                # safety roles at authentication; this is the second gate.
+            if set(roles_needed_pre) & PROOF_REQUIRED_ROLES and not p.person_id:
+                # Safety/approver decisions require an enrolled person, not
+                # a name a tenant admin minted (H-005/H-008, A1378-C-004).
+                # Legacy tokens are denied those roles at authentication;
+                # this is the second gate (it also refuses a person-less
+                # platform admin substituting for an approver).
                 raise ApiError(403, "person_proof_required",
-                               "safety approval requires a person-bound token")
+                               "safety/approver approval requires a person-bound token")
+            if decision == "approve" and not req.get("allow_self") and not p.person_id:
+                # A1378-C-004 sibling path: a custom approval role such as
+                # tenant_admin is alias-mintable, so *any* grant (not only
+                # proof-role grants) requires a person-bound decider.
+                # Rejection (safe direction) is unaffected.
+                raise ApiError(403, "person_proof_required",
+                               "approval grant requires a person-bound decider")
+            if (decision == "approve" and not req.get("allow_self")
+                    and not set(roles_needed_pre) <= {"facility_owner", "safety_officer"}
+                    and not a.get("requested_by_person_id")):
+                # A1378-C-004: with a person-less requester, separation
+                # cannot distinguish the approver from the requester's
+                # second name, so a generic grant fails closed. Safety-only
+                # approvals keep the H-005 model (legacy OT operator
+                # requester, person-bound dual approvers); resubmitting
+                # with a person-bound token is the generic path.
+                raise ApiError(403, "person_proof_required",
+                               "approval grant requires a person-bound requester")
             if not req.get("allow_self") and (a["requested_by"] == p.id or
                     (p.person_id and a.get("requested_by_person_id") == p.person_id)):
                 raise ApiError(403, "separation_of_duties", "requester cannot approve own request")

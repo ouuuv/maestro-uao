@@ -436,14 +436,15 @@ class ControlPlane:
             if set(roles) & (identity_mod.SAFETY_ROLES | {"approver", "tenant_admin", "platform_admin"}):
                 raise AuthError(403, "service_role_forbidden",
                                 "service tokens cannot hold safety/approver/admin roles")
-        if set(roles) & identity_mod.SAFETY_ROLES or person_id:
-            # Safety roles (and any person-bound token) require the enrolled
+        if set(roles) & identity_mod.PROOF_REQUIRED_ROLES or person_id:
+            # Safety/approver roles (and any person-bound token) require the enrolled
             # person's own signature over the exact mint request.  This holds
             # for platform_admin too: no exemption, or bootstrap becomes the
             # bypass around the model.
             if not isinstance(person_id, str) or not person_id:
                 raise AuthError(403, "person_proof_required",
-                                "safety roles require person_id and person-held proof")
+                                "safety/approver roles require person_id and "
+                                "person-held proof")
             person = self.db.query_one("SELECT * FROM persons WHERE tenant_id=? AND person_id=?",
                                        (tenant, person_id))
             if person is None or person["disabled"]:
