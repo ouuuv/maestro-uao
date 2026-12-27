@@ -61,12 +61,14 @@ def test_mcp_unpinned_command_refused_at_approval(tmp_path, protocol):
         actor="alice")
     for to in (LifecycleState.QUARANTINED, LifecycleState.INSPECTED):
         orch.registry.transition(rec.key, to, actor="alice")
-    d = orch.registry.manifest(rec.key).digest
+    ev = orch.registry.record_evidence(rec.key, "inspection", actor="bob",
+                                       note="contract-test:1")
     orch.registry.transition(rec.key, LifecycleState.TESTED, actor="bob",
-                             evidence_ref=f"contract-test:1 [{d}]")
+                             evidence_ref=ev["record_id"])
+    ap = orch.registry.record_evidence(rec.key, "approval", actor="bob", note="ap-1")
     with pytest.raises(UAOError):  # unpinned script: not allow-listed
         orch.registry.transition(rec.key, LifecycleState.APPROVED, actor="bob",
-                                 approval_ref=f"ap-1 [{d}]")
+                                 approval_ref=ap["record_id"])
 
 
 def test_mcp_invoke_refuses_unpinned_and_secret_pass_env(tmp_path, monkeypatch):

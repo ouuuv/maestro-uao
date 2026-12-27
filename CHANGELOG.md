@@ -12,6 +12,19 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Lifecycle evidence is server-issued; approver is person-bound
+  (A1378-C-003/C-004).** Gated capabilities no longer accept free-text
+  `evidence_ref`/`approval_ref` strings citing the manifest digest:
+  TESTED/APPROVED spend single-use records from
+  `POST /capabilities/{key}/evidence` (new `capability:inspect` scope for
+  inspection records; `approval:decide` for approval records), created by
+  a non-registrar and spent by their creator. Operators must add
+  `capability:inspect` to inspector tokens. Distributed `approver` tokens
+  now require an enrolled person with person-held proof (like safety
+  roles); person-less approver tokens lose the role, approval grants
+  require a person-bound decider, and generic grants a person-bound
+  requester (safety-only OT approvals unchanged).
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the

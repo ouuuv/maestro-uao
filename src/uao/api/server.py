@@ -9,6 +9,7 @@ GET  /capabilities?kind=&tag=&state=&q=&offset=&limit=
 GET  /capabilities/{key}
 POST /capabilities                {"manifest": {...}}          -> DISCOVERED (external path)
 POST /capabilities/{key}/state    {"to": "DISABLED", "reason": "..."}
+POST /capabilities/{key}/evidence {"kind": "inspection"|"approval", "note": "..."}
 POST /invoke                      {"capability"|"query", "operation", "input",
                                    "approval_id"?, "idempotency_key"?, "timeout"?}
 POST /workflows                   {"plan": {...}, "inputs": {...}, "deadline": s}
@@ -39,7 +40,9 @@ Role scopes (A238-C-003, ADR-0032): every route except ``/health`` maps
 to exactly one scope -- ``read`` (capability/workflow/approval/event
 reads), ``invoke`` (``/invoke``, workflow submit/cancel/resume),
 ``capability:write`` (register, disable/revoke), ``capability:activate``
-(upward lifecycle transitions), ``approval:decide`` and ``stats:read``
+(upward lifecycle transitions), ``capability:inspect`` (inspection
+evidence records; approval records take ``approval:decide``),
+``approval:decide`` and ``stats:read``
 (``/stats``, ``/metrics``). A token missing the route's scope gets 403
 with a ``security.scope_denied`` audit event and no state change; the
 core re-checks scopes at registration, transition, approval decision,
@@ -213,7 +216,8 @@ from typing import Any, Callable, Iterable
 from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
 from ..core.registry import Query
 from ..core.scopes import (ALL_SCOPES, APPROVAL_DECIDE, CAPABILITY_ACTIVATE,
-                           CAPABILITY_WRITE, INVOKE, READ, STATS_READ)
+                           CAPABILITY_INSPECT, CAPABILITY_WRITE, INVOKE, READ,
+                           STATS_READ)
 from ..core.types import ErrorCategory, LifecycleState, UAOError
 
 MAX_BODY = 8 * 1024 * 1024
@@ -238,6 +242,7 @@ ROUTE_SCOPES: dict[tuple[str, str], str] = {
     ("GET", "/capabilities/{key}"): READ,
     ("POST", "/capabilities"): CAPABILITY_WRITE,
     ("POST", "/capabilities/{key}/state"): CAPABILITY_ACTIVATE,  # or write, by target state
+    ("POST", "/capabilities/{key}/evidence"): CAPABILITY_INSPECT,  # or approval:decide, by kind
     ("POST", "/invoke"): INVOKE,
     ("POST", "/workflows"): INVOKE,
     ("GET", "/workflows"): READ,
@@ -270,6 +275,13 @@ def required_scope(method: str, parts: list[str],
         return READ if method == "GET" else CAPABILITY_WRITE
     if len(parts) == 2 and parts[0] == "capabilities":
         return READ
+    if len(parts) == 3 and parts[0] == "capabilities" and parts[2] == "evidence":
+        kind = (data or {}).get("kind")
+        if kind == "inspection":
+            return CAPABILITY_INSPECT
+        if kind == "approval":
+            return APPROVAL_DECIDE
+        return None  # unparseable kind: handler/core answers 400
     if len(parts) == 3 and parts[0] == "capabilities" and parts[2] == "state":
         to = (data or {}).get("to")
         if to in _DOWNWARD_STATES:
@@ -299,7 +311,7 @@ def _core_gated(method: str, parts: list[str]) -> bool:
     hiding check (state transitions, approval decisions), so another
     tenant's or a hidden id still answers 404 as a missing one."""
     return (len(parts) == 3 and parts[0] == "capabilities"
-            and parts[2] == "state") or (
+            and parts[2] in ("state", "evidence")) or (
             len(parts) == 2 and parts[0] == "approvals" and method == "POST")
 
 
@@ -1194,6 +1206,13 @@ class APIServer:
                     if rec.tenants is not None and tenant not in rec.tenants:
                         return 404, {"error": "capability not found"}, "application/json", {}
                     return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json", {}
+                if len(parts) == 3 and parts[2] == "evidence" and method == "POST":
+                    # A1378-C-003: issue a server-side evidence record; the
+                    # core checks ownership/hiding, then the kind's scope.
+                    record = o.registry.record_evidence(
+                        parts[1], data.get("kind"), actor=actor, tenant=tenant,
+                        scopes=scopes, note=data.get("note", ""))
+                    return 201, record, "application/json", {}
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":
                     rec = o.registry.transition(parts[1], LifecycleState(data["to"]), actor=actor,
                                                 tenant=tenant, scopes=scopes,

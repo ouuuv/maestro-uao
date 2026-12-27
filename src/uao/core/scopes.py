@@ -22,13 +22,17 @@ READ = "read"
 INVOKE = "invoke"
 CAPABILITY_WRITE = "capability:write"
 CAPABILITY_ACTIVATE = "capability:activate"
+#: A1378-C-003: creating an inspection evidence record is its own scope,
+#: distinct from activating, so an operator can separate inspector from
+#: activator. Approval records reuse ``approval:decide``.
+CAPABILITY_INSPECT = "capability:inspect"
 APPROVAL_DECIDE = "approval:decide"
 STATS_READ = "stats:read"
 
 #: The complete scope vocabulary. ``*`` and ``admin`` are not scopes and
 #: refuse startup when they appear in a token entry.
 ALL_SCOPES = frozenset({
-    READ, INVOKE, CAPABILITY_WRITE, CAPABILITY_ACTIVATE,
+    READ, INVOKE, CAPABILITY_WRITE, CAPABILITY_ACTIVATE, CAPABILITY_INSPECT,
     APPROVAL_DECIDE, STATS_READ,
 })
 

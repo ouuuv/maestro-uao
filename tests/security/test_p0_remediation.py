@@ -102,11 +102,14 @@ def test_p02_approved_requires_evidence_and_allowlisted_command():
         orch.registry.transition(rec.key, to, actor="alice")
     with pytest.raises(UAOError):  # TESTED without inspection evidence
         orch.registry.transition(rec.key, LifecycleState.TESTED, actor="alice")
+    ev = orch.registry.record_evidence(rec.key, "inspection", actor="bob",
+                                       note="contract-test:1")
     orch.registry.transition(rec.key, LifecycleState.TESTED, actor="bob",
-                             evidence_ref=f"contract-test:1 [{rec and orch.registry.manifest(rec.key).digest}]")
+                             evidence_ref=ev["record_id"])
+    ap = orch.registry.record_evidence(rec.key, "approval", actor="bob", note="ap-1")
     with pytest.raises(UAOError):  # shell command not allowlisted, even by another actor
         orch.registry.transition(rec.key, LifecycleState.APPROVED, actor="bob",
-                                 approval_ref=f"ap-1 [{orch.registry.manifest(rec.key).digest}]")
+                                 approval_ref=ap["record_id"])
 
 
 # ---------------------------------------------------------------- P0-3 / C-007+C-008

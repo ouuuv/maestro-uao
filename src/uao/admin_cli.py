@@ -200,8 +200,9 @@ def h_tokens(c: Client, a) -> tuple[Any, int]:
         stmt = {"action": "token.create", "tenant_id": a.tenant, "person_id": a.person_id,
                 "principal": a.principal, "roles": sorted(roles), "attrs": attrs, "ttl_s": ttl_s}
         body["proof"] = identity_mod.new_proof(private, stmt)
-    elif set(roles) & identity_mod.SAFETY_ROLES:
-        raise UsageError("safety roles need --person-id and --private-key (person-held proof)")
+    elif set(roles) & identity_mod.PROOF_REQUIRED_ROLES:
+        raise UsageError("safety/approver roles need --person-id and --private-key "
+                         "(person-held proof)")
     resp = c.post("/v1/admin/tokens", body)
     _write_secret(a.out, resp["token"])
     return dict(_without_token(resp), token_file=a.out), 0

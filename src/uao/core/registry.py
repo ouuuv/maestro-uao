@@ -43,6 +43,7 @@ import itertools
 import os
 import json
 import re
+import secrets
 import sys
 import threading
 import time
@@ -53,7 +54,8 @@ from typing import Any, Callable, Iterable, Iterator
 
 from .events import EventLog
 from .manifest import Manifest, parse_manifest
-from .scopes import CAPABILITY_ACTIVATE, CAPABILITY_WRITE, require_scope
+from .scopes import (APPROVAL_DECIDE, CAPABILITY_ACTIVATE, CAPABILITY_INSPECT,
+                     CAPABILITY_WRITE, require_scope)
 from .state_machine import ACTIVATION_PATH, check_capability_transition
 from .types import (RISK_ORDER, CapabilityKind, ErrorCategory, LifecycleState, RiskClass,
                     UAOError)
@@ -336,6 +338,9 @@ class CapabilityRegistry:
         self._visible_by_tenant: dict[str, int] = {}
         self._by_state: dict[str, int] = {}
         self._pinned: dict[str, str] = {}
+        # A1378-C-003: server-issued lifecycle evidence records, by id.
+        # In-memory like the registry itself (a restart loses both).
+        self._evidence: dict[str, dict[str, Any]] = {}
         self._factories: dict[str, Callable[..., Any]] = {}
         self._lock = threading.RLock()
         self.breaker_threshold = breaker_threshold
@@ -533,12 +538,124 @@ class CapabilityRegistry:
                     self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
                     rec.revision += len(ACTIVATION_PATH)
                     self._active.add(rec.key)
+                    if rec.protocol in GATED_PROTOCOLS:
+                        rec.evidence_ref = self._issue_record(
+                            rec, "inspection", actor, "trusted bulk registration",
+                            consumed=True)["record_id"]
+                        rec.approval_ref = self._issue_record(
+                            rec, "approval", actor, "trusted bulk registration",
+                            consumed=True)["record_id"]
             n += 1
         self.events.emit("capability.bulk_registered", "uao.registry", "*",
                          actor=actor, tenant=owner_tenant,
                          data={"count": n, "activated": activate,
                                "owner_tenant": owner_tenant})
         return n
+
+    # ------------------------------------------------- evidence records (A1378-C-003)
+    def _issue_record(self, rec: CapabilityRecord, kind: str, actor: str,
+                      note: str, *, consumed: bool = False) -> dict[str, Any]:
+        """Create a server-side evidence record. Caller holds ``_lock`` (or is
+        the trusted bulk path inside it). The id is unguessable; the binding
+        (key, manifest digest, owner tenant, creator) is what transition()
+        verifies -- the note is attestation content, never trusted input."""
+        record = {
+            "record_id": ("ev_" if kind == "inspection" else "ap_")
+                         + secrets.token_hex(16),
+            "kind": kind, "key": rec.key,
+            "digest": self.manifests.get(rec.key).digest,
+            "actor": actor, "tenant": rec.owner_tenant,
+            "note": note, "created_at": time.time(), "consumed": consumed,
+        }
+        self._evidence[record["record_id"]] = record
+        return record
+
+    def record_evidence(self, key: str, kind: str, *, actor: str,
+                        tenant: str | None = None,
+                        scopes: frozenset[str] | None = None,
+                        note: str = "") -> dict[str, Any]:
+        """Record an inspection/approval attestation for a gated capability.
+
+        A1378-C-003: free-text refs citing the public digest proved nothing.
+        The only refs transition() accepts are ids issued here, by an actor
+        other than the registrar, holding the kind's scope
+        (``capability:inspect`` / ``approval:decide``; ``scopes=None`` is the
+        trusted host path), in the lifecycle state the record gates
+        (inspection at INSPECTED, approval at TESTED), bound to the exact
+        key+digest+owner tenant and single-use. This proves an accountable
+        attestation by a distinct scoped actor; it cannot prove an
+        inspection physically happened -- that residual is declared.
+        """
+        if kind not in ("inspection", "approval"):
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "kind must be 'inspection' or 'approval'",
+                           code="invalid_evidence_kind", retryable=False)
+        if not isinstance(note, str) or len(note) > 2000:
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "note must be a string of at most 2000 chars",
+                           code="invalid_evidence_note", retryable=False)
+        self._check_owner(self.get(key), tenant, actor=actor, action="evidence",
+                          data={"kind": kind})
+        required = CAPABILITY_INSPECT if kind == "inspection" else APPROVAL_DECIDE
+        try:
+            require_scope(scopes, required)
+        except UAOError:
+            rec0 = self.get(key)
+            self.events.emit(
+                "capability.evidence_denied", "uao.registry", key,
+                actor=actor, tenant=rec0.owner_tenant,
+                data={"action": "evidence", "reason": "scope_denied",
+                      "required_scope": required, "kind": kind,
+                      "owner_tenant": rec0.owner_tenant,
+                      "attempted_by_tenant": tenant})
+            raise
+        with self._lock:
+            rec = self.get(key)
+            if rec.protocol not in GATED_PROTOCOLS:
+                raise UAOError(ErrorCategory.INVALID_INPUT,
+                               "evidence records gate gated protocols only",
+                               code="evidence_not_required", retryable=False)
+            want = (LifecycleState.INSPECTED if kind == "inspection"
+                    else LifecycleState.TESTED)
+            if rec.state is not want:
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               f"{kind} evidence requires state {want.value}, "
+                               f"found {rec.state.value}",
+                               code="evidence_state", retryable=False)
+            if actor == rec.registered_by:
+                raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                               "registrar cannot record evidence for their "
+                               "own capability",
+                               code="self_approval", retryable=False)
+            record = self._issue_record(rec, kind, actor, note)
+        self.events.emit("capability.evidence_recorded", "uao.registry", key,
+                         actor=actor, tenant=rec.owner_tenant,
+                         data={"kind": kind, "record_id": record["record_id"],
+                               "digest": record["digest"],
+                               "owner_tenant": rec.owner_tenant})
+        return {k: record[k] for k in
+                ("record_id", "kind", "key", "digest", "actor", "tenant",
+                 "created_at")}
+
+    def _check_record(self, rec: CapabilityRecord, ref: Any, kind: str, *,
+                      actor: str | None, consumed: bool) -> dict[str, Any]:
+        """Verify a presented ref is a server record of ``kind`` bound to
+        this capability. ``actor`` (when given) must be its creator;
+        ``consumed`` is the expected spend state. Caller holds ``_lock``."""
+        code = "evidence_required" if kind == "inspection" else "approval_ref_required"
+        record = self._evidence.get(ref) if isinstance(ref, str) else None
+        if (record is None or record["kind"] != kind
+                or record["key"] != rec.key
+                or record["digest"] != self.manifests.get(rec.key).digest
+                or record["tenant"] != rec.owner_tenant
+                or record["consumed"] is not consumed
+                or (actor is not None and record["actor"] != actor)):
+            raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                           f"{kind} requires a server-issued evidence record "
+                           "bound to this capability; free-text refs are refused",
+                           code=code, retryable=False)
+        return record
+
 
     def transition(self, key: str, to: LifecycleState, *, actor: str = "system", reason: str = "",
                    expected_revision: int | None = None, emit: bool = True,
@@ -593,48 +710,69 @@ class CapabilityRegistry:
                                f"found {rec.revision}", code="revision_conflict")
             src = rec.state
             check_capability_transition(src, to)
+            if rec.protocol in GATED_PROTOCOLS and trusted:
+                # Trusted host registration walk: issue the records it
+                # bypasses (creator == registrar, declared) so a later
+                # DISABLED->ACTIVE validates recorded refs uniformly
+                # instead of trusting empty ones.
+                if to is LifecycleState.TESTED and not rec.evidence_ref:
+                    rec.evidence_ref = self._issue_record(
+                        rec, "inspection", actor, "trusted registration",
+                        consumed=True)["record_id"]
+                if to is LifecycleState.APPROVED and not rec.approval_ref:
+                    rec.approval_ref = self._issue_record(
+                        rec, "approval", actor, "trusted registration",
+                        consumed=True)["record_id"]
             if rec.protocol in GATED_PROTOCOLS and not trusted:
-                # Lifecycle triple (C-002/C-003): inspection evidence and
-                # approval reference are bound to the exact manifest digest
-                # and must be supplied at the gate by someone other than
-                # the registrar -- planted or fabricated strings from the
-                # registrar never count, and refs are recorded only after
-                # every check passes.
+                # Lifecycle triple (C-002/C-003, A1378-C-003): TESTED and
+                # APPROVED each spend a server-issued evidence record (see
+                # record_evidence) created by someone other than the
+                # registrar; the transition actor must be the record's
+                # creator. A free-text string citing the public digest --
+                # the A1378 fabrication -- is refused. Records are spent
+                # only after every check for the gate passes.
                 manifest = self.manifests.get(key)
-                digest = manifest.digest
                 if to is LifecycleState.TESTED:
                     if actor == rec.registered_by:
                         raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                        "registrar cannot mark their own capability TESTED",
                                        code="self_approval", retryable=False)
-                    if not evidence_ref or digest not in evidence_ref:
-                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
-                                       "evidence_ref must cite the manifest digest it inspected",
-                                       code="evidence_required", retryable=False)
+                    record = self._check_record(rec, evidence_ref, "inspection",
+                                                actor=actor, consumed=False)
+                    record["consumed"] = True
+                    rec.evidence_ref = record["record_id"]
                 if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE):
                     if actor == rec.registered_by:
                         raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                        "registrar cannot approve/activate their own capability",
                                        code="self_approval", retryable=False)
-                    if not rec.evidence_ref:
+                    # Recorded inspection must resolve to a spent record
+                    # bound to this capability (not a planted string).
+                    self._check_record(rec, rec.evidence_ref, "inspection",
+                                       actor=None, consumed=True)
+                    if evidence_ref is not None and evidence_ref != rec.evidence_ref:
                         raise UAOError(ErrorCategory.SECURITY_BLOCK,
-                                       "capability requires recorded inspection evidence",
+                                       "evidence_ref does not match the recorded inspection",
                                        code="evidence_required", retryable=False)
-                    ref = approval_ref or rec.approval_ref
-                    if not ref or digest not in ref:
-                        raise UAOError(ErrorCategory.SECURITY_BLOCK,
-                                       "approval_ref must cite the manifest digest approved",
-                                       code="approval_ref_required", retryable=False)
+                    if to is LifecycleState.APPROVED:
+                        record = self._check_record(rec, approval_ref, "approval",
+                                                    actor=actor, consumed=False)
+                    else:  # ACTIVE spends the approval recorded at APPROVED
+                        if approval_ref is not None and approval_ref != rec.approval_ref:
+                            raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                                           "approval_ref does not match the recorded approval",
+                                           code="approval_ref_required", retryable=False)
+                        record = self._check_record(rec, rec.approval_ref, "approval",
+                                                    actor=None, consumed=True)
                     if rec.protocol in EXEC_PROTOCOLS:
                         ep = manifest.entrypoint or {}
                         if not process_command_allowed(ep.get("command"), ep):
                             raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                            "entrypoint.command is not allow-listed/content-pinned",
                                            code="command_not_allowlisted", retryable=False)
-                if to is LifecycleState.TESTED:
-                    rec.evidence_ref = evidence_ref or ""
-                if to in (LifecycleState.APPROVED, LifecycleState.ACTIVE) and approval_ref:
-                    rec.approval_ref = approval_ref
+                    if to is LifecycleState.APPROVED:
+                        record["consumed"] = True
+                        rec.approval_ref = record["record_id"]
             if src is not to:
                 self._by_state[src.value] -= 1
                 self._by_state[to.value] = self._by_state.get(to.value, 0) + 1

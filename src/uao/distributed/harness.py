@@ -53,7 +53,7 @@ def wait_for(pred, timeout: float = 30.0, interval: float = 0.1, msg: str = "con
 
 
 class _PersonKeys:
-    """Test persons with real generated keys: safety tokens go through the
+    """Test persons with real generated keys: safety/approver tokens go through the
     same enrollment + person-proof path as production (no bypass flag)."""
 
     _key_cache: dict[tuple[str, str], tuple[str, dict, dict]] = {}
@@ -114,7 +114,7 @@ class LocalCluster:
         return [c.url for c in self.cps]
 
     def token(self, tenant: str, roles: list[str], principal: str = "user", attrs: dict | None = None) -> Client:
-        if set(roles) & identity_mod.SAFETY_ROLES:
+        if set(roles) & identity_mod.PROOF_REQUIRED_ROLES:
             r = self._persons.mint(tenant, roles, principal, attrs)
         else:
             r = self.admin.post("/v1/admin/tokens", {"tenant_id": tenant, "principal": principal, "roles": roles,
@@ -224,7 +224,7 @@ class ProcCluster:
             raise UAOError(ErrorCategory.PERMANENT_FAILURE,
                            "admin client unavailable: start a control plane first",
                            code="harness_admin_unavailable", retryable=False)
-        if set(roles) & identity_mod.SAFETY_ROLES:
+        if set(roles) & identity_mod.PROOF_REQUIRED_ROLES:
             if not hasattr(self, "_persons"):
                 self._persons = _PersonKeys(self.admin)
             r = self._persons.mint(tenant, roles, principal, None)
