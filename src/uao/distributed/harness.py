@@ -22,6 +22,7 @@ from typing import Any
 from . import identity as identity_mod
 from .controlplane import ControlPlane, bootstrap_admin
 from .db import Database
+from ..core.types import ErrorCategory, UAOError
 from .http import Client
 from .service import Config
 from .worker import Worker, WorkerConfig
@@ -182,7 +183,10 @@ class ProcCluster:
         return url
 
     def enrollment(self, tenant: str, pool: str = "default", labels: dict | None = None, max_uses: int = 1) -> str:
-        assert self.admin is not None
+        if self.admin is None:
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                           "admin client unavailable: start a control plane first",
+                           code="harness_admin_unavailable", retryable=False)
         return self.admin.post("/v1/admin/enrollment-tokens", {"tenant_id": tenant, "pool": pool, "labels": labels,
                                                                "max_uses": max_uses})["token"]
 
@@ -216,7 +220,10 @@ class ProcCluster:
         p.wait(10)
 
     def client(self, tenant: str, roles: list[str], principal: str = "user") -> Client:
-        assert self.admin is not None
+        if self.admin is None:
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                           "admin client unavailable: start a control plane first",
+                           code="harness_admin_unavailable", retryable=False)
         if set(roles) & identity_mod.SAFETY_ROLES:
             if not hasattr(self, "_persons"):
                 self._persons = _PersonKeys(self.admin)

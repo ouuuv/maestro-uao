@@ -135,9 +135,11 @@ def test_scope_tenant_platform_admin_must_name_tenant():
 
 
 def test_approval_valid_for_expiry_and_scope_binding():
+    import time as _time
     req = _req()
     a = Approval("apr_1", "t1", "cap.x", "invoke", "alice", "why",
-                 status="GRANTED", scope_task="task-1", input_digest="d1")
+                 status="GRANTED", scope_task="task-1", input_digest="d1",
+                 expires_at=_time.time() + 3600)
     assert a.valid_for(req, "task-1")
     assert not a.valid_for(req, "task-2")  # scope-bound
     a.expires_at = 0.0  # long past

@@ -214,7 +214,7 @@ from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
 from ..core.registry import Query
 from ..core.scopes import (ALL_SCOPES, APPROVAL_DECIDE, CAPABILITY_ACTIVATE,
                            CAPABILITY_WRITE, INVOKE, READ, STATS_READ)
-from ..core.types import LifecycleState, UAOError
+from ..core.types import ErrorCategory, LifecycleState, UAOError
 
 MAX_BODY = 8 * 1024 * 1024
 
@@ -645,7 +645,10 @@ class APIServer:
 
     async def serve_forever(self) -> None:
         await self.start()
-        assert self._server
+        if self._server is None:
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                           "API server failed to start",
+                           code="server_start_failed", retryable=False)
         async with self._server:
             await self._server.serve_forever()
 

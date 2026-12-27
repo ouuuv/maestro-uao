@@ -69,7 +69,17 @@ class MCPStdioConnector(Connector):
             await self._notify("notifications/initialized", {})
 
     async def _read_loop(self) -> None:
-        assert self._proc and self._proc.stdout
+        if not self._proc or not self._proc.stdout:
+            # Explicit guard (A121-F-011): a bare assertion statement
+            # would vanish under -O, leaving pending callers hanging.
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(UAOError(
+                        ErrorCategory.TRANSIENT_UNAVAILABLE,
+                        "MCP server process is not connected",
+                        code="mcp_not_connected"))
+            self._pending.clear()
+            return
         try:
             while True:
                 line = await self._proc.stdout.readline()
@@ -94,7 +104,10 @@ class MCPStdioConnector(Connector):
             self._pending.clear()
 
     async def _send(self, msg: dict[str, Any]) -> None:
-        assert self._proc and self._proc.stdin
+        if not self._proc or not self._proc.stdin:
+            raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE,
+                           "MCP server process is not connected",
+                           code="mcp_not_connected")
         self._proc.stdin.write((json.dumps(msg) + "\n").encode())
         await self._proc.stdin.drain()
 
