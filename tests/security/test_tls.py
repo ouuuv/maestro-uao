@@ -83,3 +83,69 @@ def test_mtls_control_plane_and_worker(pki, tmp_path):
             w.kill()
     finally:
         cp.stop()
+
+
+def _ping_server(pki, **tls_kw):
+    from uao.distributed.http import Router, make_server, serve_in_thread
+    router = Router()
+    router.add("GET", "/ping", lambda req: {"ok": True})
+    tls = {"cert": f"{pki}/server.pem", "key": f"{pki}/server.key",
+           "client_ca": f"{pki}/ca.pem", **tls_kw}
+    srv = make_server("127.0.0.1", 0, router, tls=tls)
+    serve_in_thread(srv)
+    return srv, srv.server_address[1]
+
+
+def _ping_client(pki, port):
+    return Client(f"https://127.0.0.1:{port}", ca=f"{pki}/ca.pem",
+                  cert=f"{pki}/client.pem", key=f"{pki}/client.key",
+                  timeout=2.0, retries=0)
+
+
+def test_idle_tls_socket_does_not_block_accept(pki):
+    """A1378-C-005: one TCP connection that never sends ClientHello must
+    not freeze the accept loop for later (mTLS) clients."""
+    import socket
+    import time
+    srv, port = _ping_server(pki)
+    idle = socket.create_connection(("127.0.0.1", port), timeout=2)
+    try:
+        t0 = time.monotonic()
+        assert _ping_client(pki, port).get("/ping") == {"ok": True}
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        idle.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_garbage_handshake_does_not_block_accept(pki):
+    """A1378-C-005: a non-TLS byte stream to the TLS port is dropped in
+    its own handler thread; the server keeps accepting."""
+    import socket
+    srv, port = _ping_server(pki)
+    bad = socket.create_connection(("127.0.0.1", port), timeout=2)
+    try:
+        bad.sendall(b"GET /ping HTTP/1.0\r\n\r\n")
+        assert _ping_client(pki, port).get("/ping") == {"ok": True}
+        assert _ping_client(pki, port).get("/ping") == {"ok": True}
+    finally:
+        bad.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_idle_tls_handshake_times_out_and_closes(pki):
+    """A1378-C-005: the deferred handshake itself is bounded; an idle
+    connection is closed by the server after the handshake timeout."""
+    import socket
+    srv, port = _ping_server(pki, handshake_timeout=0.5)
+    idle = socket.create_connection(("127.0.0.1", port), timeout=2)
+    try:
+        idle.settimeout(3)
+        assert idle.recv(1) == b""  # server closed it, not the client
+        assert _ping_client(pki, port).get("/ping") == {"ok": True}
+    finally:
+        idle.close()
+        srv.shutdown()
+        srv.server_close()

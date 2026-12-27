@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==68.1.2", "wheel==0.45.1"]  # pinned exact; hashes in tools/build-requirements.txt
+requires = ["setuptools==84.2.1"]  # pinned exact; hashes in tools/build-requirements.txt (setuptools >=70.1 vendors bdist_wheel, no separate wheel pin)
 build-backend = "setuptools.build_meta"
 
 [project]

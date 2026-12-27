@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # tools/build-requirements.txt. The build runs --no-build-isolation in a
 # venv whose only package is that hash-verified backend, so pip never
 # resolves a floating setuptools from the network at build time.
-BUILD_BACKEND = "setuptools==68.1.2"
+BUILD_BACKEND = "setuptools==84.2.1"
 BUILD_REQUIREMENTS = ROOT / "tools" / "build-requirements.txt"
 
 PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy",

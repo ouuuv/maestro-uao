@@ -81,14 +81,32 @@ def test_load_benchmark_records_cpu_model():
 
 
 def test_build_backend_pinned_exact_with_hashes():
+    """A1378-C-006: the three pin sites agree exactly, every pinned
+    package carries wheel+sdist hashes, and no pin sits below the
+    first release fixing its known advisories (setuptools 84.1.0
+    covers PYSEC-2025-49/2026-1918/2026-3447 + GHSA-xmj3-9gf7-h52w;
+    wheel 0.46.2 covers CVE-2026-24049). Versions are read from the
+    pins, never restated literally, so a dependabot bump of all
+    sites together does not turn this test red by itself."""
+    import re
     rc = _load("release_check_pin", "tools/release_check.py")
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert f'"{rc.BUILD_BACKEND}"' in pyproject
-    assert ">=" not in rc.BUILD_BACKEND  # exact pin, never floating
     req = (ROOT / "tools" / "build-requirements.txt").read_text(encoding="utf-8")
-    assert '"wheel==0.45.1"' in pyproject and "wheel==0.45.1" in req
-    assert rc.BUILD_BACKEND in req
-    assert req.count("--hash=sha256:") >= 4  # wheel+sdist per pinned package
+    pin = r"([A-Za-z0-9_.-]+)==([0-9][0-9A-Za-z.!+*-]*)"
+    in_pyproject = dict(re.findall(pin, pyproject.split("[project]")[0]))
+    in_req = dict(re.findall(rf"^{pin}", req, flags=re.M))
+    assert in_pyproject, "no [build-system] pins found"
+    assert in_pyproject == in_req, (in_pyproject, in_req)
+    assert rc.BUILD_BACKEND == f"setuptools=={in_req['setuptools']}"
+    floors = {"setuptools": (84, 1, 0), "wheel": (0, 46, 2)}
+    for name, version in in_req.items():
+        if name in floors:
+            have = tuple(int(p) for p in version.split(".")[:3])
+            assert have >= floors[name], f"{name}=={version} below advisory floor"
+    # setuptools >= 70.1 vendors bdist_wheel; a separate wheel pin
+    # (>= 0.46 also drags in packaging) is attack surface with no job.
+    assert "wheel" not in in_req
+    assert req.count("--hash=sha256:") >= 2 * len(in_req)  # wheel+sdist each
     src = (ROOT / "tools" / "release_check.py").read_text(encoding="utf-8")
     assert "--require-hashes" in src
     assert "--no-build-isolation" in src

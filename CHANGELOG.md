@@ -111,6 +111,18 @@ each gate closes only with the external evidence its record specifies.
 
 ## Unreleased
 
+- TLS accept freeze fixed (A1378-C-005): the distributed control-plane
+  server no longer handshakes in its accept loop; each connection
+  handshakes in its own handler thread under a bounded timeout
+  (`tls.handshake_timeout`, default 5s, validated to (0, 60]), so one
+  idle or garbage TCP connection cannot stall later mTLS clients.
+  Build backend repinned (A1378-C-006): `setuptools==84.2.1`
+  hash-pinned in `pyproject.toml`, `tools/build-requirements.txt` and
+  `tools/release_check.py`; the separate `wheel` pin is dropped
+  (setuptools >= 70.1 vendors `bdist_wheel`), clearing the known
+  advisories on setuptools 68.1.2 / wheel 0.45.1. A CI `pip-audit`
+  step over `tools/build-requirements.txt` remains an owner
+  workflows step, not yet active.
 - Identity: universal coordinator ("منسّق شامل بلا استثناء") decided by the
   owner 2026-12-24; README identity, OWNER_QUESTIONS Q2/Q3, universality
   matrix with declared gaps, and the human+device+agent composite example.
