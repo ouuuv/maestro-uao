@@ -9,3 +9,5 @@ dist/
 *.db-wal
 *.db-shm
 .uao/
+.coverage
+.coverage.*
