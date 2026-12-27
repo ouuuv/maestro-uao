@@ -124,7 +124,10 @@ async def _communicate_capped(proc: asyncio.subprocess.Process, payload: bytes,
     EOF is never delivered and the caller's ``proc.wait()`` deadlocks
     (reproduced locally).  stderr keeps only a bounded tail.
     """
-    assert proc.stdin and proc.stdout and proc.stderr
+    if not proc.stdin or not proc.stdout or not proc.stderr:
+        raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                       "process was spawned without stdin/stdout/stderr pipes",
+                       code="process_pipes_missing", retryable=False)
     over = False
 
     async def feed() -> None:

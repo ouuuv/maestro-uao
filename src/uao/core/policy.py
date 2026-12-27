@@ -18,7 +18,6 @@ from __future__ import annotations
 import enum
 import fnmatch
 import logging
-import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -27,6 +26,28 @@ from .scopes import APPROVAL_DECIDE, require_scope
 from .types import RISK_ORDER, RiskClass, new_id
 
 log = logging.getLogger("uao.policy")
+
+# A121-F-007: a granted approval always expires. The default grant
+# lifetime is 1 hour; no caller may extend it past 24 hours, and
+# ``ttl=None`` (previously "never expires") is rejected, not honoured.
+APPROVAL_TTL_DEFAULT_S = 3600
+APPROVAL_TTL_MAX_S = 24 * 3600
+
+
+def validate_approval_ttl(ttl: object) -> float:
+    """Return ``ttl`` as a float, or raise ``ValueError`` (A121-F-007).
+
+    The comparison form rejects NaN, infinities and huge ints
+    (``10**400`` from JSON) without ``math.isfinite`` raising
+    ``OverflowError`` on them. Booleans and non-numbers are refused
+    even though ``True`` would compare as 1 second.
+    """
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) \
+            or not 0 < ttl <= APPROVAL_TTL_MAX_S:
+        raise ValueError(
+            "ttl must be a positive number of seconds no greater than "
+            f"{APPROVAL_TTL_MAX_S} (24 hours); an approval grant always expires")
+    return float(ttl)
 
 
 class Layer(enum.IntEnum):
@@ -118,7 +139,9 @@ class Approval:
         not a bare task id."""
         if self.status != "GRANTED":
             return False
-        if self.expires_at is not None and time.time() > self.expires_at:
+        # A121-F-007 fail-closed: a grant with no expiry (pre-fix
+        # ttl=None, or a hand-built record) authorizes nothing.
+        if self.expires_at is None or time.time() > self.expires_at:
             self.status = "EXPIRED"
             return False
         return self.bound_to(req, task_id)
@@ -263,8 +286,8 @@ class PolicyEngine:
         if a.requested_by != req.actor:
             return refuse("approval_actor_mismatch",
                           "approval was not requested by this actor")
-        if a.status == "GRANTED" and a.expires_at is not None \
-                and time.time() > a.expires_at:
+        if a.status == "GRANTED" and (a.expires_at is None
+                                      or time.time() > a.expires_at):
             a.status = "EXPIRED"
         if a.status == "PENDING":
             if not a.bound_to(req, scope):
@@ -302,7 +325,7 @@ class PolicyEngine:
                 continue
             if a.status == "PENDING":
                 return a  # no duplicate approval requests
-            if a.expires_at is not None and time.time() > a.expires_at:
+            if a.expires_at is None or time.time() > a.expires_at:
                 a.status = "EXPIRED"
                 continue
             granted = a
@@ -314,8 +337,17 @@ class PolicyEngine:
         return a
 
     def decide_approval(self, approval_id: str, approver: str, grant: bool,
-                        ttl: float | None = 3600,
+                        ttl: float = APPROVAL_TTL_DEFAULT_S,
                         scopes: frozenset[str] | None = None) -> Approval:
+        """Grant or deny a pending approval (A121-F-007).
+
+        ``ttl`` is the granted approval's lifetime in seconds: default
+        ``APPROVAL_TTL_DEFAULT_S`` (1 hour), hard cap
+        ``APPROVAL_TTL_MAX_S`` (24 hours). Zero, negative, over-cap,
+        non-finite, non-numeric and ``None`` values are rejected with
+        ``ValueError`` before any state change, whether granting or
+        denying, so no approval can be made non-expiring.
+        """
         # approval:decide is a granted role, not merely a different name
         # (C-003); scopes=None is the trusted host path. Requester/
         # approver separation by actor name still applies below.
@@ -325,13 +357,10 @@ class PolicyEngine:
             raise ValueError(f"approval {approval_id} already {a.status}")
         if approver == a.requested_by:
             raise PermissionError("requester cannot approve their own request")
-        if ttl is not None and (isinstance(ttl, bool)
-                                           or not isinstance(ttl, (int, float))
-                                           or not 0 < ttl <= sys.float_info.max):
-            raise ValueError("ttl must be a positive finite number of seconds")
+        ttl = validate_approval_ttl(ttl)
         a.status = "GRANTED" if grant else "DENIED"
         a.approver = approver
-        a.expires_at = time.time() + ttl if (grant and ttl) else None
+        a.expires_at = time.time() + ttl if grant else None
         return a
 
     def approvals(self, status: str | None = None) -> list[Approval]:

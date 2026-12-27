@@ -34,7 +34,8 @@ from .events import EventLog
 from .idempotency import IdempotencyConflict, IdempotencyStore, request_fingerprint
 from .observability import Metrics
 from .plan import Plan, TaskSpec, evaluate_when, resolve
-from .policy import Effect, PolicyEngine, PolicyRequest
+from .policy import (APPROVAL_TTL_DEFAULT_S, Effect, PolicyEngine, PolicyRequest,
+                     validate_approval_ttl)
 from .registry import CapabilityRecord, CapabilityRegistry, Query
 from .scopes import APPROVAL_DECIDE, INVOKE, require_scope
 from .resilience import Bulkhead, CircuitBreaker, RetryPolicy, TokenBucket
@@ -403,7 +404,10 @@ class Orchestrator:
                     idempotent and env.error.category in IDEMPOTENT_FALLBACK):
                 return env
             self.metrics.inc("fallbacks", capability=cand.record.capability_id)
-        assert env is not None
+        if env is None:  # candidates is non-empty, so the loop ran (A121-F-011)
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE,
+                           "no candidate produced an execution envelope",
+                           code="no_execution_envelope", retryable=False)
         return env
 
     def _fail_env(self, key: str, version: str, err: UAOError, **prov: Any) -> Envelope:
@@ -631,9 +635,17 @@ class Orchestrator:
         return self._diagnostics.get(ref)
 
     # ================================================================ approvals
-    def approve(self, approval_id: str, approver: str, grant: bool = True, ttl: float | None = 3600,
+    def approve(self, approval_id: str, approver: str, grant: bool = True,
+                ttl: float = APPROVAL_TTL_DEFAULT_S,
                 scopes: frozenset[str] | None = None) -> None:
-        _require_finite_positive("ttl", ttl)
+        # A121-F-007: same mandatory cap as the policy engine, classified
+        # for API callers; validated before the approval is even loaded,
+        # so a rejected ttl changes no state. Default 1 hour, cap 24.
+        try:
+            ttl = validate_approval_ttl(ttl)
+        except ValueError as e:
+            raise UAOError(ErrorCategory.INVALID_INPUT, str(e),
+                           code="approval_ttl_invalid", retryable=False) from None
         pending = self.policy.get_approval(approval_id)  # KeyError if missing
         try:
             a = self.policy.decide_approval(approval_id, approver, grant, ttl, scopes=scopes)

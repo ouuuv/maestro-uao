@@ -146,11 +146,19 @@ HERE = Path(__file__).parent
 def test_manifest_parses_and_probes_pass():
     manifest = parse_manifest(json.loads((HERE / "manifest.json").read_text()))
     conn = {cls}(manifest)
-    assert asyncio.run(conn.validate_config()) == []
-    assert asyncio.run(conn.health())["status"] == "unknown"  # no healthcheck implemented
+    # Explicit checks, not assertion statements: these probes must
+    # also fail under python -O, where assertions are stripped.
+    problems = asyncio.run(conn.validate_config())
+    if problems != []:
+        raise AssertionError(f"validate_config reported {{problems!r}}")
+    health = asyncio.run(conn.health())
+    if health["status"] != "unknown":  # no healthcheck implemented
+        raise AssertionError(f"unexpected health status {{health!r}}")
     discovered = asyncio.run(conn.discover())
-    assert discovered["capability_id"] == manifest.capability_id
-    assert discovered["operations"] == list(manifest.operations)
+    if discovered["capability_id"] != manifest.capability_id:
+        raise AssertionError(f"discovered capability {{discovered!r}}")
+    if discovered["operations"] != list(manifest.operations):
+        raise AssertionError(f"discovered operations {{discovered!r}}")
 
 
 @pytest.mark.xfail(reason="scaffold not implemented yet: replace the placeholder "
@@ -165,7 +173,8 @@ def test_contract():
     report = asyncio.run(contract_test(
         registry, manifest.key,
         [ContractCase({ops[0]!r}, {{}}, expect_output={{"TODO": "real expected output"}})]))
-    assert report.ok, report.failed
+    if not report.ok:
+        raise AssertionError(report.failed)
 '''
     readme = f"""# {capability_id} connector (scaffold)
 

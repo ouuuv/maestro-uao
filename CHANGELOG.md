@@ -12,6 +12,17 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Approval grants always expire (A121-F-007).** The granted-approval
+  lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
+  `ttl_s` in distributed `create_approval`) defaults to 1 hour in the
+  kernel (24 hours distributed) and is hard-capped at 24 hours
+  (`APPROVAL_TTL_MAX_S = 86400`). `ttl=None` -- previously a
+  non-expiring grant -- and zero, negative, over-cap, non-finite or
+  non-numeric values are now rejected before any state change
+  (`approval_ttl_invalid` / `invalid_ttl`). Callers relying on
+  non-expiring or multi-day approvals must re-request approval within
+  the cap.
+
 - **VirtualAgent persisted state: abandoned, not migrated** (owner
   decision 2026-12-26, xuuux-voox decision 4; PR #60, A1109 H-001).
   Tenant isolation moved persisted VirtualAgent state from the

@@ -871,8 +871,17 @@ class Service:
         return {"approval_id": approval_id, "status": status, "decisions": decs}
 
     def create_approval(self, c: Cursor, *, tenant: str, subject_type: str, subject_id: str, command: Any,
-                        required: dict, requested_by: str, ttl_s: float | None = 86400, reason: str = "",
+                        required: dict, requested_by: str, ttl_s: float = 86400, reason: str = "",
                         requested_by_person_id: str | None = None) -> dict:
+        # A121-F-007 sibling path: a distributed approval always expires.
+        # Default and hard cap are both 24 hours; None/zero/negative/
+        # over-cap/non-finite/non-numeric ttl_s is refused before INSERT
+        # (None previously stored expires_at=NULL, i.e. never expires).
+        if isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float)) \
+                or not 0 < ttl_s <= 86400:
+            raise ApiError(400, "invalid_ttl",
+                           "ttl_s must be a positive number of seconds no "
+                           "greater than 86400 (24 hours)")
         aid = "apr_" + uuid.uuid4().hex[:16]
         ch = hashlib.sha256(dumps(command).encode()).hexdigest()
         now = time.time()
@@ -886,7 +895,7 @@ class Service:
                   " status, requested_by, created_at, expires_at, reason, requested_by_person_id)"
                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                   (aid, tenant, subject_type, subject_id, ch, dumps(required), "PENDING", requested_by, now,
-                   now + ttl_s if ttl_s else None, reason, requested_by_person_id))
+                   now + ttl_s, reason, requested_by_person_id))
         return {"approval_id": aid, "command_hash": ch}
 
     @_wakes
