@@ -54,6 +54,7 @@ class ControlPlane:
                           if self.cfg.artifact_dir else None)
         kw = {"poster": relay_poster} if relay_poster else {}
         self.relay = Relay(db, self.svc.leases, allow_private=self.cfg.allow_private_webhooks,
+                           allowed_ports=self.cfg.webhook_allowed_ports,
                            base_backoff=self.cfg.outbox_backoff_s, **kw)
         self.tracer = Tracer(db, service=f"control-plane/{self.member_id}")
         self._stop = threading.Event()
@@ -284,7 +285,8 @@ class ControlPlane:
         r("GET", "/v1/events", self._events)
         r("POST", "/v1/subscriptions", lambda q: (201, create_subscription(
             self.db, P(q), url=(q.body or {}).get("url", ""), topics=(q.body or {}).get("topics") or ["*"],
-            secret_ref=(q.body or {}).get("secret_ref"), allow_private=self.cfg.allow_private_webhooks)))
+            secret_ref=(q.body or {}).get("secret_ref"), allow_private=self.cfg.allow_private_webhooks,
+            allowed_ports=self.cfg.webhook_allowed_ports)))
         r("POST", "/v1/knowledge", lambda q: (201, knowledge.put(
             self.db, P(q), kind=(q.body or {}).get("kind", ""), subject=(q.body or {}).get("subject", ""),
             content=(q.body or {}).get("content"), source=(q.body or {}).get("source", ""),
@@ -669,6 +671,20 @@ def bootstrap_admin(db: Database, token_file: str | None = None, *, partitions: 
     return tok
 
 
+def _parse_webhook_ports(raw: str) -> tuple[int, ...]:
+    """Operator-enumerated extra webhook ports (A121-F-005); fail closed."""
+    ports = []
+    for chunk in (raw or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if not chunk.isdigit() or not 1 <= int(chunk) <= 65535:
+            raise SystemExit(f"invalid --webhook-allowed-ports entry {chunk!r}: "
+                             "expected comma-separated port numbers 1-65535")
+        ports.append(int(chunk))
+    return tuple(ports)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="uao control-plane")
     ap.add_argument("--db", default=os.environ.get("UAO_DB", "uao-state.db"))
@@ -683,6 +699,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tls-key")
     ap.add_argument("--client-ca", help="require client certificates signed by this CA (mTLS)")
     ap.add_argument("--allow-private-webhooks", action="store_true")
+    ap.add_argument("--webhook-allowed-ports", default="",
+                    help="comma-separated extra public ports webhooks may use beyond 80/443")
     ap.add_argument("--bootstrap-token-file", help="create a platform admin token and write it here")
     ap.add_argument("--ready-file", help="write the bound URL to this file once serving")
     ap.add_argument("--ot-grant-key-file", default=os.environ.get("UAO_OT_GRANT_KEY_FILE"),
@@ -703,6 +721,7 @@ def main(argv: list[str] | None = None) -> int:
         tls = {"cert": a.tls_cert, "key": a.tls_key, "client_ca": a.client_ca}
     cfg = Config(partitions=a.partitions, partition_ttl=a.partition_ttl, node_ttl=a.node_ttl,
                  min_worker_version=a.min_worker_version, allow_private_webhooks=a.allow_private_webhooks,
+                 webhook_allowed_ports=_parse_webhook_ports(a.webhook_allowed_ports),
                  ot_grant_key=Path(a.ot_grant_key_file).read_bytes().strip() if a.ot_grant_key_file else None,
                  artifact_dir=a.artifact_dir)
     exts = []

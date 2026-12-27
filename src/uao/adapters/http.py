@@ -36,6 +36,32 @@ def _normalize_ip(raw: str):
     return mapped or ip
 
 
+#: Ports a public target may be reached on without explicit configuration
+#: (A121-F-005). Service ports (22, 25, 5432, 6379, ...) on a globally
+#: routable host are refused: an HTTP connector has no business probing
+#: them, and the refusal is the SSRF guard's, not the remote service's.
+_DEFAULT_ALLOWED_PORTS = frozenset({80, 443})
+
+
+def _allowed_ports(policy: dict) -> frozenset[int]:
+    """Default ports plus the policy's explicit ``allow_ports`` escape.
+
+    The escape is an enumerated list of ints; anything else (a bare int, a
+    string, ``"*"``, bools, out-of-range values) fails closed with a
+    classified block rather than being coerced into an opening.
+    """
+    extra = policy.get("allow_ports")
+    if extra is None:
+        return _DEFAULT_ALLOWED_PORTS
+    if not isinstance(extra, (list, tuple)) or any(
+            isinstance(p, bool) or not isinstance(p, int)
+            or not 1 <= p <= 65535 for p in extra):
+        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                       "allow_ports must be a list of port numbers 1-65535",
+                       retryable=False)
+    return _DEFAULT_ALLOWED_PORTS | frozenset(extra)
+
+
 def guard_url(url: str, network: Any) -> list[str]:
     """Validate ``url`` against ``network`` policy; return pinned IPs.
 
@@ -45,6 +71,14 @@ def guard_url(url: str, network: Any) -> list[str]:
     metadata service through a DNS alias). Callers must connect to a
     returned IP, never re-resolve, so a rebinding answer cannot swap a
     public address for a private one between check and connect.
+
+    Ports (A121-F-005): a target with any globally routable answer may
+    only be reached on 80/443 unless the policy enumerates more in
+    ``allow_ports``. ``allow_private`` is consent to reach non-global
+    targets -- local services legitimately live on custom ports -- so a
+    purely non-global answer set under ``allow_private`` is not
+    port-restricted; it never opens a public host's service ports, and
+    one global answer in a mixed set makes the port rule apply.
     """
     if network == "deny":
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "network access denied for this capability",
@@ -56,14 +90,23 @@ def guard_url(url: str, network: Any) -> list[str]:
     host = (u.hostname or "").lower()
     if not host:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "URL has no host", retryable=False)
+    try:
+        url_port = u.port
+    except ValueError:  # out-of-range or non-numeric port in the URL
+        raise UAOError(ErrorCategory.SECURITY_BLOCK, "URL port is invalid",
+                       retryable=False) from None
+    if url_port is not None and not 1 <= url_port <= 65535:
+        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                       f"port {url_port} is invalid", retryable=False)
+    allowed_ports = _allowed_ports(policy)
+    port = url_port or (443 if u.scheme == "https" else 80)
     allow = policy.get("allow")
     if allow and host not in allow:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, f"host {host!r} not in allow-list", retryable=False)
     if host in _METADATA_HOSTS:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "cloud metadata endpoints are blocked", retryable=False)
     try:
-        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80),
-                                   proto=socket.IPPROTO_TCP)
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
         raise UAOError(ErrorCategory.TRANSIENT_UNAVAILABLE, f"cannot resolve {host!r}") from None
     pinned: list[str] = []
@@ -81,6 +124,18 @@ def guard_url(url: str, network: Any) -> list[str]:
                 or ip.is_reserved or ip.is_multicast
                 or any(ip in net for net in _BLOCKED_NETWORKS)):
             raise UAOError(ErrorCategory.SECURITY_BLOCK, f"{host!r} resolves to a private address",
+                           retryable=False)
+        # Port rule (A121-F-005): any globally routable answer makes this
+        # a public target, reachable only on an allowed port. The
+        # _BLOCKED_NETWORKS ranges report is_global on some versions, so
+        # they do not count as public here -- under allow_private they are
+        # the operator's declared private space, custom ports included.
+        if port not in allowed_ports and ip.is_global \
+                and not any(ip in net for net in _BLOCKED_NETWORKS):
+            raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                           f"port {port} is not allowed for public targets "
+                           f"(allowed: {sorted(allowed_ports)}; enumerate "
+                           "more in permissions.network.allow_ports)",
                            retryable=False)
         if str(ip) not in pinned:
             pinned.append(str(ip))

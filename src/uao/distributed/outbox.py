@@ -53,8 +53,10 @@ def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float = 
 
 class Relay:
     def __init__(self, db: Database, leases: PartitionLeases, *, poster: Callable[..., int] = _http_post,
-                 base_backoff: float = 0.5, allow_private: bool = False):
+                 base_backoff: float = 0.5, allow_private: bool = False,
+                 allowed_ports: tuple[int, ...] = ()):
         self.allow_private = allow_private
+        self.allowed_ports = tuple(allowed_ports)
         self.db = db
         self.leases = leases
         self.poster = poster
@@ -93,7 +95,8 @@ class Relay:
                 err = None
                 try:
                     from ..adapters.http import guard_url
-                    pinned = guard_url(s["url"], {"allow_private": self.allow_private})
+                    pinned = guard_url(s["url"], {"allow_private": self.allow_private,
+                                                  "allow_ports": list(self.allowed_ports)})
                     secret = resolve_secret(s["secret_ref"])
                     if secret:
                         headers["X-UAO-Signature"] = sign(secret, body, ts)
@@ -155,13 +158,15 @@ def _topic_match(patterns: list[str], topic: str) -> bool:
 
 
 def create_subscription(db: Database, p: Principal, *, url: str, topics: list[str], secret_ref: str | None,
-                        allow_private: bool = False) -> dict:
+                        allow_private: bool = False,
+                        allowed_ports: tuple[int, ...] = ()) -> dict:
     from ..adapters.http import guard_url
     require(p, "subscription.create")
     tenant = p.tenant_id
     if tenant == "*":
         raise PermissionError("subscriptions are tenant scoped")
-    guard_url(url, {"allow_private": allow_private})
+    guard_url(url, {"allow_private": allow_private,
+                    "allow_ports": list(allowed_ports)})
     if secret_ref and not secret_ref.startswith("env:"):
         raise ValueError("secret_ref must be an env: reference; raw secrets are not stored")
     sid = "sub_" + uuid.uuid4().hex[:12]

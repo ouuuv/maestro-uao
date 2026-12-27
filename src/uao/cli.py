@@ -86,7 +86,9 @@ async def _serve(args: argparse.Namespace) -> None:
     from .api.server import APIServer
     orch = _orch(args)
     srv = APIServer(orch, args.host, args.port, allow_anonymous=args.allow_anonymous,
-                    tokens_file=args.tokens_file)
+                    tokens_file=args.tokens_file,
+                    allow_insecure_token_file_permissions=(
+                        True if args.allow_insecure_token_file_permissions else None))
     await srv.start()
     print(f"maestro-uao listening on http://{srv.host}:{srv.port}", file=sys.stderr)
 
@@ -145,6 +147,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=8700)
     s.add_argument("--allow-anonymous", action="store_true",
                    help="explicitly allow anonymous API access on a non-loopback host")
+    s.add_argument("--allow-insecure-token-file-permissions", action="store_true",
+                   help="start even if the tokens file is group/world-accessible "
+                        "(default: refuse startup; the file holds bearer tokens)")
     s.add_argument("--tokens-file",
                    help="file of API token entries (token:actor:tenant[;exp=<unix>], "
                         "one per line), re-read on change for no-downtime rotation; "

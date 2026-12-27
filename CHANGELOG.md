@@ -25,6 +25,19 @@ than it is.
   attribution judgement; the old records are left in the store
   untouched (not deleted) by this change.
 
+- **Tokens file wider than 0600 refuses startup; public SSRF targets
+  restricted to ports 80/443** (A121-F-008/F-005). A group/world-readable
+  API tokens file previously started with a warning; it now refuses
+  (escape: `--allow-insecure-token-file-permissions` /
+  `UAO_API_ALLOW_INSECURE_TOKEN_FILE_PERMISSIONS=1`, warning retained),
+  and a rotation replacement that widens the mode keeps the last good
+  set. Outbound HTTP/webhook targets with a globally routable answer
+  were reachable on any port; they are now restricted to 80/443 unless
+  the operator enumerates more (`permissions.network.allow_ports` for
+  capabilities, `--webhook-allowed-ports` for subscriptions).
+  `allow_private` targets (non-global answers) keep custom ports, so
+  local services are unaffected.
+
 ## What 0.1.0 proves (with reproduction)
 
 - A universal-coordinator identity decided by the owner on 2026-12-24
