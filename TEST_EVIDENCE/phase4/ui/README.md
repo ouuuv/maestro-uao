@@ -8,7 +8,7 @@
 | مضيف واحد/عدة | **مضيف واحد** فقط (2 CPU، 7GB، بلا VMs/Docker محلياً؛ CI: ubuntu-latest) |
 
 ## الملفات
-- `ci-run-49226843829/pytest.txt` و`junit.xml`: وظيفة CI `ui-e2e` على رأس PR #16 `6d3a8b7543f39437d7c86f7f4a2b39c596180307` (Python 3.12، `UAO_REQUIRE_BROWSER=1`): **10 passed، 0 skipped، 0 failed**. [التشغيل](https://github.com/uooouy/maestro-uao/actions/runs/49226843829).
+- `ci-run-49226843829/pytest.txt` و`junit.xml`: وظيفة CI `ui-e2e` على رأس PR #16 `6d3a8b7543f39437d7c86f7f4a2b39c596180307` (Python 3.12، `UAO_REQUIRE_BROWSER=1`): **10 passed، 0 skipped، 0 failed**. [التشغيل](https://github.com/ouuuv/maestro-uao/actions/runs/49226843829).
 - `pytest-ui-local-py314-sqlite.txt`: محلياً (Python 3.14.8، Linux 6.1 x86_64) على أساس `a72f141` + شجرة العمل: 10 passed.
 - `screenshots/`: لقطات Chromium (عربي RTL افتراضي، تفاصيل سير عمل، الموافقات، الإنجليزية) من بيانات اختبار محلية مؤقتة؛ لا رموز ظاهرة.
 
@@ -33,3 +33,5 @@ UAO_REQUIRE_BROWSER=1 pytest -v -rs tests/distributed/test_ui_api.py
 - Chromium فقط؛ لا Firefox/WebKit. مضيف واحد؛ لا HA ولا TLS.
 - **لا تدقيق WCAG 2.2 مستقل ولا اختبار بقارئ شاشة حقيقي** ولا قياس تباين آلي → NFR-A11Y يبقى PARTIAL.
 - تعريف الكيانات المؤسسية والتكاليف والقدرات (ضمن معايير UAO-X05-001) غير موجود في الواجهة لأن API v1 لا يوفّرها بعد → UAO-X05-001 وB-6E-UI يبقيان دون الاكتمال.
+
+> تصحيح روابط 2026-12-28 (A1378-M-041): روابط تشغيلات CI في هذا الملف صُححت من `uooouy/maestro-uao` إلى المستودع القانوني `ouuuv/maestro-uao`؛ أرقام التشغيلات والمحتوى التاريخي كما هي.

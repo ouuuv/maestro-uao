@@ -45,7 +45,7 @@ PYTHONPATH=benchmarks/profiling UAO_PROFILE_DIR=/tmp/prof \
 1. **ثبت:** الاستطلاع كل 50ms لطلبات الإيجار كان مصدراً رئيسياً للعمل الزائد؛ إزالته تخفض CPU المستوى التحكمي 20–34% عند 2–20 wf/s وعبارات SQL 28% عند 10 wf/s، مع بقاء كل الاختبارات خضراء.
 2. **لم يتغير السقف محلياً:** التشبع ما زال بين 20 و40 wf/s (~15 wf/s). عند 40 wf/s يكون CPU المستوى التحكمي ~51% من نواة واحدة فقط، أي أن العنق المحلي **ليس** CPU عملية المستوى التحكمي. فرضيات غير مثبتة للجزء 2: نقاط تسلسل عامة (`audit_head ... FOR UPDATE` في كل حدث تدقيق، و`cp_partitions ... FOR UPDATE` + `cp_decisions` في كل كتابة مسيّجة: 8,006 مرة في تشغيل الحمل الكامل)، وتنافس خادم PostgreSQL والعمال على نفس 2 vCPU.
 3. **ما زال هناك «قطيع» من الإيقاظ:** `notify_all` يوقظ كل الطلبات المنتظرة (16) عند كل جاهزية فيُعيد كل منها الاستعلام ويفوز واحد فقط (115 استعلام مرشحين/ث مقابل ~10 مهام/ث). متابعة في الجزء 2 مع تجميع استعلامات الاستطلاع الخاملة لكل قسم (`part IN (...)`).
-4. **CI (مضيف واحد 4 vCPU، PostgreSQL 16 في حاوية خدمة):** تشغيل الـPR [49223078458](https://github.com/uooouy/maestro-uao/actions/runs/49223078458) على commit `df0dd8b` (دمج الـPR مع main) مقابل [49215857074](https://github.com/uooouy/maestro-uao/actions/runs/49215857074) قبل التغيير (`ci-run-49223078458/`). كل الخطوات SUCCEEDED (1540/1540) على الواجهتين، ومع SIGKILL لعامل في خطوة 10 wf/s استُرجعت كل المهام اليتيمة (4/4، 8.1s مع timeout_s=5).
+4. **CI (مضيف واحد 4 vCPU، PostgreSQL 16 في حاوية خدمة):** تشغيل الـPR [49223078458](https://github.com/ouuuv/maestro-uao/actions/runs/49223078458) على commit `df0dd8b` (دمج الـPR مع main) مقابل [49215857074](https://github.com/ouuuv/maestro-uao/actions/runs/49215857074) قبل التغيير (`ci-run-49223078458/`). كل الخطوات SUCCEEDED (1540/1540) على الواجهتين، ومع SIGKILL لعامل في خطوة 10 wf/s استُرجعت كل المهام اليتيمة (4/4، 8.1s مع timeout_s=5).
 
    | PostgreSQL CI، معروض wf/s | قبل: throughput / overhead p50 ms / CPU المستوى التحكمي | بعد |
    |---|---|---|
@@ -61,3 +61,5 @@ PYTHONPATH=benchmarks/profiling UAO_PROFILE_DIR=/tmp/prof \
 ## الملفات
 - `before-pg-2-5-10.json`، `before-pg-20-40.json`، `after-pg-2-40.json`، `after-pg-10wfs-45s.json`: مخرجات `distributed_load.py` كاملة (ملخص + عينات خام).
 - `before-sql-10wfs-t{0,1}.txt`، `after-sql-10wfs-t{0,1}.txt`: لقطات عدّاد SQL التراكمية (أعلى 60 عبارة).
+
+> تصحيح روابط 2026-12-28 (A1378-M-041): روابط تشغيلات CI في هذا الملف صُححت من `uooouy/maestro-uao` إلى المستودع القانوني `ouuuv/maestro-uao`؛ أرقام التشغيلات والمحتوى التاريخي كما هي.

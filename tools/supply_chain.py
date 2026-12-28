@@ -3,12 +3,24 @@
 
 Subcommands
 -----------
-``sbom``      CycloneDX 1.5 JSON SBOM of the *installed* environment (the project plus every
-              distribution importlib.metadata can see), with purls, licenses and the
-              Requires-Dist graph. Deterministic unless ``SOURCE_DATE_EPOCH`` is set.
-``licenses``  Evaluates every installed distribution against ``tools/license_policy.json``:
-              ``allow`` passes, ``review`` passes only with a documented exception for that
-              package, anything else (unknown or ``deny``) fails.
+``sbom``      CycloneDX 1.5 JSON SBOM of the project's declared dependencies (pyproject
+              runtime/extras/build-system plus the hash-pinned ``tools/requirements*.txt``
+              tooling) as installed, with their transitive closure, purls, licenses and
+              the Requires-Dist graph. Deterministic unless ``SOURCE_DATE_EPOCH`` is set.
+``licenses``  Evaluates the project's declared dependencies (same scope as ``sbom``) against
+              ``tools/license_policy.json``: ``allow`` passes, ``review`` passes only with a
+              documented exception for that package, anything else (unknown or ``deny``)
+              fails. Declared-but-not-installed names are reported as ``not-installed``,
+              never failed and never silently dropped. Packages that merely share the
+              host environment (a developer's audit tools, say) are not the project's
+              dependencies and do not judge it (A1378-M-023); ``--all`` explicitly
+              widens either command to every installed distribution. A run that
+              judges zero distributions fails rather than passing empty, and
+              ``--require-declared`` additionally fails on any not-installed name.
+              Declared bound: CI's supply-chain job installs ``.[dev,postgres]``
+              only, so tooling/build names are judged only where installed until
+              the owner adds them to that job (workflows are owner-reserved);
+              ``--require-declared`` is the flag that job would use.
 ``secrets``   Scans every git-tracked text file for high-confidence credential patterns
               (private keys, cloud/VCS/chat tokens). Hits fail unless the exact
               ``path`` + SHA-256 of the literal is listed in ``tools/secret_allowlist.json`` with a reason.
@@ -141,15 +153,227 @@ def license_provenance(d: metadata.Distribution) -> str:
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
-def requires(d: metadata.Distribution, installed: dict[str, metadata.Distribution]) -> list[str]:
-    """Names of installed distributions this one depends on (extras/markers not evaluated:
-    an edge is recorded only if the target is actually installed)."""
+_REQ_PARSE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?\s*([^;]*)?(?:;(.*))?$")
+
+
+def parse_requirement(req: str) -> tuple[str, frozenset, str, str] | None:
+    """(normalised name, requested extras, version spec, marker) or None."""
+    m = _REQ_PARSE.match(req.strip().rstrip("\\").strip())
+    if not m:
+        return None
+    extras = frozenset(norm(e) for e in (m.group(2) or "").split(",") if e.strip())
+    return norm(m.group(1)), extras, (m.group(3) or "").strip(), (m.group(4) or "").strip()
+
+
+def _marker_env(extra: str) -> dict[str, str]:
+    import platform
+    return {"extra": extra, "sys_platform": sys.platform, "os_name": os.name,
+            "platform_system": platform.system(), "platform_machine": platform.machine(),
+            "implementation_name": sys.implementation.name,
+            "python_version": ".".join(str(x) for x in sys.version_info[:2]),
+            "python_full_version": ".".join(str(x) for x in sys.version_info[:3])}
+
+
+def _ver_tuple(v: str) -> tuple:
+    parts = []
+    for piece in re.split(r"[.!+_-]", v.strip().strip("\"'")):
+        parts.append((0, int(piece), "") if piece.isdigit() else (1, 0, piece))
+    return tuple(parts)
+
+
+def _compare(op: str, left: str, right: str) -> bool:
+    if op in ("in", "not in"):
+        return (left in right) == (op == "in")
+    if op in ("==", "!=") and right.endswith(".*"):
+        hit = left.startswith(right[:-1])
+        return hit == (op == "==")
+    a, b = _ver_tuple(left), _ver_tuple(right)
+    n = max(len(a), len(b))
+    a += ((0, 0, ""),) * (n - len(a))
+    b += ((0, 0, ""),) * (n - len(b))
+    return {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b,
+            ">": a > b, ">=": a >= b, "~=": a >= b}[op]
+
+
+_MARKER_TOKEN = re.compile(r"\s*(\(|\)|and\b|or\b|not\b|==|!=|<=|>=|<|>|~=|"
+                           r"'[^']*'|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_.]*)")
+
+
+def marker_applies(marker: str, extras: frozenset) -> bool:
+    """Evaluate the common PEP 508 marker subset (extra/platform/python
+    comparisons with and/or/not/parens). An unrecognised marker is treated as
+    applying -- judged, not silently skipped -- and that bound is declared."""
+    if not marker:
+        return True
+    tokens, pos = [], 0
+    while pos < len(marker):
+        m = _MARKER_TOKEN.match(marker, pos)
+        if not m:
+            return True
+        tokens.append(m.group(1))
+        pos = m.end()
+    # `extra == "x"` is true iff x was actually requested for this package.
+    def parse_expr(i):
+        val, i = parse_term(i)
+        while i < len(tokens) and tokens[i] == "or":
+            rhs, i = parse_term(i + 1)
+            val = val or rhs
+        return val, i
+
+    def parse_term(i):
+        val, i = parse_atom(i)
+        while i < len(tokens) and tokens[i] == "and":
+            rhs, i = parse_atom(i + 1)
+            val = val and rhs
+        return val, i
+
+    def parse_atom(i):
+        if i >= len(tokens):
+            return True, i
+        if tokens[i] == "not":
+            val, j = parse_atom(i + 1)
+            return not val, j
+        if tokens[i] == "(":
+            val, j = parse_expr(i + 1)
+            return val, j + 1 if j < len(tokens) and tokens[j] == ")" else j
+        if i + 2 < len(tokens) + 1 and i + 2 <= len(tokens) - 1:
+            left, op, right = tokens[i], tokens[i + 1], tokens[i + 2]
+            if op == "not" and right == "in" and i + 3 < len(tokens):
+                op, right, step = "not in", tokens[i + 3], 4
+            else:
+                step = 3
+            if op in ("==", "!=", "<", "<=", ">", ">=", "~=", "in", "not in"):
+                def value(tok):
+                    if tok[:1] in "\"'":
+                        return tok[1:-1]
+                    return _marker_env("").get(tok, tok)
+                if left == "extra":
+                    hit = norm(right.strip("\"'")) in extras
+                    return (hit if op == "==" else not hit), i + step
+                if right == "extra":
+                    hit = norm(left.strip("\"'")) in extras
+                    return (hit if op == "==" else not hit), i + step
+                return _compare(op, value(left), value(right)), i + step
+        return True, i + 1
+
+    try:
+        return parse_expr(0)[0]
+    except Exception:
+        return True
+
+
+def version_satisfies(version: str, spec: str) -> bool:
+    """Minimal PEP 440 specifier check (==,!=,<,<=,>,>=,~=, comma-AND)."""
+    for clause in spec.split(","):
+        clause = clause.strip()
+        if not clause:
+            continue
+        m = re.match(r"(===|==|!=|<=|>=|<|>|~=)\s*(.+)$", clause)
+        if not m:
+            continue  # unparseable clause (URL etc.): not judged, declared bound
+        op, want = m.group(1), m.group(2).strip()
+        if op == "~=":
+            base = want.rsplit(".", 1)[0]
+            if not (_compare(">=", version, want) and version.startswith(base + ".")):
+                return False
+        elif not _compare("==" if op == "===" else op, version, want):
+            return False
+    return True
+
+
+def requires(d: metadata.Distribution, installed: dict[str, metadata.Distribution],
+             extras: frozenset = frozenset()) -> list[str]:
+    """Installed distributions this one depends on *for the requested extras
+    on this platform*: marker/extra-gated edges that were not requested do
+    not pull a host package into the project's scope (A1378-M-023)."""
     out = set()
     for req in d.requires or []:
-        m = _REQ_NAME.match(req)
-        if m and norm(m.group(1)) in installed:
-            out.add(norm(m.group(1)))
+        parsed = parse_requirement(req)
+        if parsed and parsed[0] in installed and marker_applies(parsed[3], extras):
+            out.add(parsed[0])
     return sorted(out)
+
+
+def declared_requirements() -> dict[str, list[tuple[frozenset, str]]]:
+    """Declared project requirements by normalised name: pyproject runtime,
+    extras and build-system, plus the hash-pinned tooling files in tools/."""
+    import tomllib
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    reqs = list(data.get("build-system", {}).get("requires", []))
+    project = data.get("project", {})
+    reqs += list(project.get("dependencies", []))
+    for extra in project.get("optional-dependencies", {}).values():
+        reqs += list(extra)
+    tooling = []
+    for req_file in sorted((ROOT / "tools").glob("*requirements*.txt")):
+        for line in req_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", "-")):
+                tooling.append(line)
+    out: dict[str, list[tuple[frozenset, str]]] = {}
+    for req in reqs:
+        parsed = parse_requirement(req)
+        if parsed and parsed[0] != "maestro-uao" and marker_applies(parsed[3], frozenset()):
+            out.setdefault(parsed[0], []).append((parsed[1], parsed[2]))
+    # Tooling files pin exact versions for their own isolated, hash-verified
+    # venvs; in the main environment only the name is in license scope, or a
+    # newer transitive copy would fail a license gate on version drift.
+    for req in tooling:
+        parsed = parse_requirement(req)
+        if parsed and parsed[0] != "maestro-uao":
+            out.setdefault(parsed[0], []).append((parsed[1], ""))
+    return out
+
+
+def declared_dependencies() -> set[str]:
+    """Normalised names the project itself declares. This -- not whatever
+    else shares the host -- is the scope the license gate and SBOM judge
+    (A1378-M-023, A121-F-002)."""
+    return set(declared_requirements())
+
+
+def project_scope(installed: dict[str, metadata.Distribution]) -> tuple[set[str], set[str], dict[str, list[str]]]:
+    """(in-scope installed keys, not-installed names, version violations).
+
+    In scope: declared dependencies present in ``installed`` plus their
+    transitive closure for the extras actually requested. Not-installed
+    names cover declared *and* transitive requirements absent here, so a
+    missing piece is named, never silently dropped. A present package whose
+    version violates a declared/transitive spec is a violation, not a
+    project component at whatever version the host happens to carry."""
+    declared = declared_requirements()
+    scope: set[str] = set()
+    missing: set[str] = set()
+    specs: dict[str, list[str]] = {}
+    seen: set[tuple[str, frozenset]] = set()
+    frontier: list[tuple[str, frozenset]] = []
+    for name, variants in declared.items():
+        for extras, spec in variants:
+            if spec:
+                specs.setdefault(name, []).append(spec)
+            frontier.append((name, extras))
+    while frontier:
+        name, extras = frontier.pop()
+        if (name, extras) in seen:
+            continue
+        seen.add((name, extras))
+        if name not in installed:
+            missing.add(name)
+            continue
+        scope.add(name)
+        for req in installed[name].requires or []:
+            parsed = parse_requirement(req)
+            if not parsed or not marker_applies(parsed[3], extras):
+                continue
+            dep, dep_extras, dep_spec, _marker = parsed
+            if dep_spec:
+                specs.setdefault(dep, []).append(dep_spec)
+            frontier.append((dep, dep_extras))
+    violations = {name: [s for s in ss if not version_satisfies(installed[name].version, s)]
+                  for name, ss in specs.items() if name in installed}
+    violations = {k: v for k, v in violations.items() if v}
+    return scope, missing, violations
 
 
 def project_version() -> str:
@@ -163,8 +387,14 @@ def purl(name: str, version: str) -> str:
     return f"pkg:pypi/{norm(name)}@{version}"
 
 
-def sbom() -> dict:
-    inst = distributions()
+def sbom(installed: dict[str, metadata.Distribution] | None = None, scope: str = "project") -> dict:
+    if scope not in ("project", "all"):
+        raise ValueError(f"unknown scope {scope!r}")
+    inst = distributions() if installed is None else installed
+    missing: set[str] = set()
+    if scope == "project":
+        keep, missing, _violations = project_scope(inst)
+        inst = {k: v for k, v in inst.items() if k in keep or k == "maestro-uao"}
     project = "maestro-uao"
     components = []
     deps = []
@@ -193,7 +423,9 @@ def sbom() -> dict:
             "tools": {"components": [{"type": "application", "name": "uao-supply-chain",
                                       "version": "1"}]},
             "properties": [{"name": "uao:python", "value": sys.version.split()[0]},
-                           {"name": "uao:platform", "value": sys.platform}],
+                           {"name": "uao:platform", "value": sys.platform},
+                           {"name": "uao:declared-not-installed",
+                            "value": ",".join(sorted(missing))}],
         },
         "components": components,
         "dependencies": deps,
@@ -244,17 +476,40 @@ def evaluate_license(name: str, lic: str, policy: dict) -> tuple[str, str]:
     return "fail", f"license {lic!r} not in policy"
 
 
-def licenses_report() -> tuple[list[dict], int]:
+def licenses_report(installed: dict[str, metadata.Distribution] | None = None,
+                    scope: str = "project", require_declared: bool = False) -> tuple[list[dict], int]:
+    if scope not in ("project", "all"):
+        raise ValueError(f"unknown scope {scope!r}")
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    inst = distributions() if installed is None else installed
+    if scope == "project":
+        keep, missing, violations = project_scope(inst)
+    else:
+        keep, missing, violations = set(inst), set(), {}
     rows, bad = [], 0
-    for key, d in sorted(distributions().items()):
-        if key == "maestro-uao":
+    for key, d in sorted(inst.items()):
+        if key == "maestro-uao" or key not in keep:
             continue
         lic = license_of(d)
         verdict, reason = evaluate_license(d.metadata["Name"], lic, policy)
+        if key in violations:
+            verdict = "fail"
+            reason = (reason + " " if reason else "") + \
+                f"installed {d.version} violates declared spec {', '.join(violations[key])}"
         bad += verdict == "fail"
         rows.append({"name": d.metadata["Name"], "version": d.version, "license": lic,
                      "license_source": license_provenance(d), "verdict": verdict, "reason": reason})
+    for name in sorted(missing):
+        rows.append({"name": name, "version": None, "license": None,
+                     "license_source": "declared, not installed", "verdict": "not-installed",
+                     "reason": "declared by the project (or a transitive requirement) but absent "
+                               "from this environment; not judged here"})
+        bad += bool(require_declared)
+    if not any(r["verdict"] != "not-installed" for r in rows):
+        bad += 1
+        rows.append({"name": "(none)", "version": None, "license": None,
+                     "license_source": "scope", "verdict": "fail",
+                     "reason": "zero distributions judged; an empty gate is not a pass"})
     return rows, bad
 
 
@@ -310,10 +565,19 @@ def redact(s: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["sbom", "licenses", "secrets"])
+    ap.add_argument("--require-declared", action="store_true",
+                    help="licenses only: fail on declared-but-not-installed names")
+    ap.add_argument("--all", action="store_true",
+                    help="judge every installed distribution, not only the project's "
+                         "declared dependencies (explicit host audit)")
     ap.add_argument("-o", "--output", help="write JSON report/SBOM here")
     args = ap.parse_args()
+    if args.cmd == "secrets" and (args.all or args.require_declared):
+        ap.error("--all/--require-declared apply to sbom/licenses, not secrets")
+    if args.cmd == "sbom" and args.require_declared:
+        ap.error("--require-declared applies to licenses only")
     if args.cmd == "sbom":
-        doc = sbom()
+        doc = sbom(scope="all" if args.all else "project")
         text = json.dumps(doc, indent=2, sort_keys=True) + "\n"
         if args.output:
             Path(args.output).write_text(text, encoding="utf-8")
@@ -322,9 +586,12 @@ def main() -> int:
         print(f"sbom: {len(doc['components'])} components", file=sys.stderr)
         return 0
     if args.cmd == "licenses":
-        rows, bad = licenses_report()
+        rows, bad = licenses_report(scope="all" if args.all else "project",
+                                    require_declared=args.require_declared)
         for r in rows:
-            print(f"{r['verdict']:<9} {r['name']}=={r['version']}  [{r['license']}] {r['reason']}")
+            ver = f"=={r['version']}" if r["version"] else ""
+            lic = f"[{r['license']}]" if r["license"] else ""
+            print(f"{r['verdict']:<13} {r['name']}{ver}  {lic} {r['reason']}")
         if args.output:
             Path(args.output).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         print(f"licenses: {len(rows)} distributions, {bad} failing")

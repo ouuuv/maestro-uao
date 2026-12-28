@@ -85,7 +85,9 @@ def test_license_policy_verdicts():
     assert ev("psycopg", "GPL-3.0-only", POLICY)[0] == "fail"  # relicensing upstream is caught
 
 
-def test_installed_environment_passes_license_policy():
+def test_project_dependencies_pass_license_policy():
+    # Scoped to declared project dependencies (A1378-M-023): foreign host
+    # packages sharing this environment must not fail the project's gate.
     r = run("licenses")
     assert r.returncode == 0, r.stdout + r.stderr
 

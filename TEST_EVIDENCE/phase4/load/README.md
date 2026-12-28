@@ -56,7 +56,7 @@ SIGKILL للعامل `w-0` في منتصف الخطوة: 2 مهمة يتيمة،
 
 ## PostgreSQL ونتيجة CI (التشغيل 49215857074)
 
-شغّل سير العمل [`.github/workflows/benchmark.yml`](../../../.github/workflows/benchmark.yml) نفس القياس على SQLite وعلى PostgreSQL 16 (صورة مثبتة بالـdigest) في التشغيل [49215857074](https://github.com/uooouy/maestro-uao/actions/runs/49215857074) لرأس PR #12 `3fd78fec487dec5ea0d37d17489d1fcdb53b884a` (commit الدمج المختبَر `68ee40d1d8d28d8aa2b3e61f8b928f16abb632fc`). البيئة: مشغّل GitHub مستضاف، **مضيف واحد**، 4 vCPU (AMD EPYC)، 15.6GB، Python 3.12.16؛ العميل والمستوى التحكمي والعاملان وقاعدة البيانات على نفس المضيف. المعدلات 2,5,10,20,40 wf/s لمدة 20s لكل خطوة، `--task-timeout 5`، قتل عامل في الخطوة 3. الملفات الخام منسوخة حرفياً من الـartifacts إلى [`ci-run-49215857074/`](ci-run-49215857074/).
+شغّل سير العمل [`.github/workflows/benchmark.yml`](../../../.github/workflows/benchmark.yml) نفس القياس على SQLite وعلى PostgreSQL 16 (صورة مثبتة بالـdigest) في التشغيل [49215857074](https://github.com/ouuuv/maestro-uao/actions/runs/49215857074) لرأس PR #12 `3fd78fec487dec5ea0d37d17489d1fcdb53b884a` (commit الدمج المختبَر `68ee40d1d8d28d8aa2b3e61f8b928f16abb632fc`). البيئة: مشغّل GitHub مستضاف، **مضيف واحد**، 4 vCPU (AMD EPYC)، 15.6GB، Python 3.12.16؛ العميل والمستوى التحكمي والعاملان وقاعدة البيانات على نفس المضيف. المعدلات 2,5,10,20,40 wf/s لمدة 20s لكل خطوة، `--task-timeout 5`، قتل عامل في الخطوة 3. الملفات الخام منسوخة حرفياً من الـartifacts إلى [`ci-run-49215857074/`](ci-run-49215857074/).
 
 **النتيجة الإجمالية:** PostgreSQL 1540/1540 SUCCEEDED، SQLite (CI) 1540/1540 SUCCEEDED؛ 0 أخطاء إرسال، 0 غير منتهية بعد التصريف.
 
@@ -106,3 +106,5 @@ pytest -q tests/test_load_bench.py   # نسب مئوية + تشغيل صغير +
 
 ## متابعة UAO-X10-007
 الجزء 1 (إيقاظ طلبات الإيجار، ADR-0024) مع قياس قبل/بعد على PostgreSQL محلي: [`x10-007/README.md`](x10-007/README.md). خفض العبارات والـCPU دون رفع السقف المحلي.
+
+> تصحيح روابط 2026-12-28 (A1378-M-041): روابط تشغيلات CI في هذا الملف صُححت من `uooouy/maestro-uao` إلى المستودع القانوني `ouuuv/maestro-uao`؛ أرقام التشغيلات والمحتوى التاريخي كما هي.

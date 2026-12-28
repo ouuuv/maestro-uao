@@ -54,7 +54,7 @@ PYTHONPATH=benchmarks/profiling UAO_PROFILE_DIR=/tmp/prof python benchmarks/dist
 
 ## CI (ubuntu-latest، 4 vCPU، PostgreSQL 16 حاوية خدمة؛ `ci-run-49232630807/`)
 
-وظيفة `load-benchmark` على commit دمج الـPR `294bea79` ([التشغيل 49232630807](https://github.com/uooouy/maestro-uao/actions/runs/49232630807))، مقارنة بتشغيل الجزء 1 (`../ci-run-49223078458/`، `df0dd8b0`). 20s لكل خطوة، تشغيل واحد لكل حالة:
+وظيفة `load-benchmark` على commit دمج الـPR `294bea79` ([التشغيل 49232630807](https://github.com/ouuuv/maestro-uao/actions/runs/49232630807))، مقارنة بتشغيل الجزء 1 (`../ci-run-49223078458/`، `df0dd8b0`). 20s لكل خطوة، تشغيل واحد لكل حالة:
 
 | معروض wf/s | PostgreSQL قبل: throughput / overhead p50 / CPU | PostgreSQL بعد | SQLite قبل | SQLite بعد |
 |---|---|---|---|---|
@@ -72,3 +72,5 @@ PYTHONPATH=benchmarks/profiling UAO_PROFILE_DIR=/tmp/prof python benchmarks/dist
 3. **الكمون:** overhead p50 عند 10–20 wf/s أقل (~−12% و~−21% على PostgreSQL، متسق بين تشغيلين)، لكن تشغيلين فقط لكل حالة؛ لا يُدّعى هدف كمون.
 4. **RSS على SQLite** عند 40 wf/s أعلى في تشغيل «بعد» (190 مقابل 155MB) — نمو RSS للمستوى التحكمي على SQLite تحت الحمل معروف مسبقاً (UAO-X10-006) ولم يُعزل سببه؛ لا يُنسب لهذا التغيير دون تكرار.
 5. مضيف واحد؛ لا يثبت شيئاً عن تعدد المضيفات. UAO-X10-007 يبقى IN_PROGRESS.
+
+> تصحيح روابط 2026-12-28 (A1378-M-041): روابط تشغيلات CI في هذا الملف صُححت من `uooouy/maestro-uao` إلى المستودع القانوني `ouuuv/maestro-uao`؛ أرقام التشغيلات والمحتوى التاريخي كما هي.
