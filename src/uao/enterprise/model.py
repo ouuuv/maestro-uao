@@ -128,6 +128,51 @@ def _row(r: dict) -> dict:
     return out
 
 
+# Expression extracting a Person's principal as text, per dialect. Both forms
+# are total: a malformed attrs row (raw backup restore) yields NULL instead of
+# raising inside the V5 index build/maintenance or this lookup, where the old
+# Python scan raised on loads(). SQLite has json_valid; PostgreSQL has no
+# total jsonb cast before 16, so it extracts the JSON-escaped principal text
+# with a regex (attrs is only ever written by dumps(), whose escaping the
+# parameter reproduces exactly; a numeric legacy principal does not match the
+# quoted form, preserving the old type-sensitive comparison).
+_PRINCIPAL_EXPR = {
+    "sqlite": "(CASE WHEN json_valid(attrs) THEN json_extract(attrs, '$.principal') END)",
+    "postgresql": r"""substring(attrs from '"principal"\s*:\s*"((?:[^"\\]|\\.)*)"')""",
+}
+
+
+def _principal_owner(c: Cursor, tenant: str, ekey: str, principal: str, fu: str) -> str | None:
+    """Ekey of another Person in this tenant already holding ``principal``.
+
+    Targeted expression query backed by the V5 expression index
+    (A1378-M-034): the previous form selected every Person row of the tenant
+    and ``loads()``-parsed each attrs blob in Python -- O(persons) per write,
+    and on PostgreSQL ``FOR UPDATE`` locked every Person row of the tenant.
+    Uniqueness stays per-tenant (the same principal in another tenant is a
+    different binding) and the row being written never collides with itself.
+
+    Concurrency: when the principal is free there is no row to lock, so on
+    PostgreSQL (Read Committed) two transactions could both see "free" and
+    both insert. A transaction-scoped advisory lock on (tenant, principal)
+    serializes claimants of the same principal; SQLite already serializes
+    writers with BEGIN IMMEDIATE. Residual: one transaction claiming several
+    principals in a different order than another can deadlock on PostgreSQL
+    and abort (retryable), where the old whole-tenant row lock could not.
+    """
+    if c.dialect == "postgresql":
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 0))",
+                  (tenant, principal))
+        wanted = dumps(principal)[1:-1]  # JSON-escaped form the regex captures
+    else:
+        wanted = principal
+    expr = _PRINCIPAL_EXPR[c.dialect]
+    row = c.execute("SELECT ekey FROM entities WHERE tenant_id=? AND etype='Person'"
+                    f" AND ekey<>? AND {expr}=? ORDER BY ekey LIMIT 1" + fu,
+                    (tenant, ekey, wanted)).one()
+    return row["ekey"] if row else None
+
+
 def _site_check(p: Principal, perm: str, tenant: str, attrs: dict) -> None:
     site = attrs.get("site") if isinstance(attrs, dict) else None
     require(p, perm, tenant, site=site if isinstance(site, str) else None)
@@ -162,12 +207,11 @@ def put(svc: Any, p: Principal, etype: str, ekey: str, attrs: dict, *, expected_
     if etype == "Person" and (cur_row is None or old.get("principal") != new.get("principal")):
         principal = new.get("principal")
         if principal:  # an empty/absent principal never collides (validate rejects it as required)
-            for r in c.execute("SELECT ekey, attrs FROM entities WHERE tenant_id=? AND etype='Person'"
-                               " AND ekey<>? ORDER BY ekey" + svc.fu, (tenant, ekey)).all():
-                if loads(r["attrs"], {}).get("principal") == principal:
-                    raise ApiError(409, "duplicate_principal",
-                                   f"principal {principal!r} already belongs to Person/{r['ekey']}"
-                                   " in this tenant")
+            owner = _principal_owner(c, tenant, ekey, principal, svc.fu)
+            if owner is not None:
+                raise ApiError(409, "duplicate_principal",
+                               f"principal {principal!r} already belongs to Person/{owner}"
+                               " in this tenant")
     changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
     if cur_row is None:
         eid = "ent_" + uuid.uuid4().hex[:16]

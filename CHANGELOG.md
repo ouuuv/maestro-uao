@@ -12,6 +12,23 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Benchmark option semantics and output shape (A1378-M-029..M-032).**
+  `benchmarks/scale.py --invocations` never controlled spread invocations;
+  it is now a deprecated alias for the new `--messages` (agent messages),
+  and `--spread-invocations` (default 20,000) controls the spread count.
+  `uao bench` mirrors the same options. Output gains `parameters`,
+  `methodology` (default mode declared an upper bound, not production),
+  `repeats`/`runs`/`summary`, invoke p50/p95/p99, and named
+  `rss_delta_warning` on negative RSS deltas; first-run sections stay at
+  top level. `--repeats N` reruns in fresh subprocesses; `--production-like`
+  removes the declared shortcuts. Schema migration V5 adds a Person
+  principal expression index (A1378-M-034, additive); non-positive bench
+  sizes and `--capabilities < 200` are refused with a named error instead of
+  an assertion. The distributed HTTP plane now rejects non-finite JSON
+  numbers (`1e999`) as `invalid_json`, matching the kernel API. Local
+  mutation catalogue (`tools/mutation_check.py`, A1378-M-022) and seeded
+  property tests (A1378-M-028) are added; neither changes runtime behavior.
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the

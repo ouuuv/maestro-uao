@@ -4,7 +4,7 @@
 
 الشمولية ادعاء قابل للدحض لا شعار: لكل صنف نموذج عامل أو فجوة معلنة، والنموذج العامل يمر عبر النواة نفسها بلا كود نطاقي فيها، وحالة مركّبة تجمع أصنافًا مختلفة في سير واحد، وفجوات معلنة حيث لا يتحقق ذلك بعد — المصفوفة والفجوات في [`docs/UNIVERSALITY_MATRIX.md`](docs/UNIVERSALITY_MATRIX.md)، والحالة المركّبة (بشر + جهاز + وكيل) تعمل بأمر واحد: `PYTHONPATH=src python examples/universal_coordinator.py`.
 
-السعة المقاسة اليوم **عنوانية على مضيف واحد**: **مليون قدرة عنوانية، عشرة آلاف وكيل نشط كحد أقصى في الذاكرة، ألف موصل حي، عشرون ألف استدعاء ناجح** في عملية Python واحدة (2 vCPU، ~8GB RAM) — ليست إنتاجية موزعة ولا جاهزية إنتاج. أمر إعادة الإنتاج: `python benchmarks/scale.py --capabilities 1000000 --agents 1000000 --invocations 200000`، والنتائج وحدود قراءتها في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). عقود واضحة، وسياسات حوكمة، وأخطاء مصنفة ومعزولة بدل الأعطال الصامتة. التصميم يطبّق حزمة UAO المعمارية v0.1.0 الموجودة في [`docs/architecture-package`](docs/architecture-package).
+السعة المقاسة اليوم **عنوانية على مضيف واحد**: **مليون قدرة عنوانية، عشرة آلاف وكيل نشط كحد أقصى في الذاكرة، ألف موصل حي، عشرون ألف استدعاء ناجح** في عملية Python واحدة (2 vCPU، ~8GB RAM) — ليست إنتاجية موزعة ولا جاهزية إنتاج. أمر إعادة الإنتاج: `python benchmarks/scale.py --capabilities 1000000 --agents 1000000 --messages 200000 --spread-invocations 20000` (العشرون ألفًا هي الاستدعاءات الموزعة على القدرات، والـ200,000 رسائل وكلاء؛ `--invocations` اسم قديم مضلل صار alias مهملًا لـ`--messages`)، والنتائج وحدود قراءتها في [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). عقود واضحة، وسياسات حوكمة، وأخطاء مصنفة ومعزولة بدل الأعطال الصامتة. التصميم يطبّق حزمة UAO المعمارية v0.1.0 الموجودة في [`docs/architecture-package`](docs/architecture-package).
 
 > **المستودع القانوني:** `ouuuv/maestro-uao` هو المرجع الوحيد لمشروع Maestro UAO، بقرار الهوية الموقّع في [`docs/IDENTITY_DECISION.md`](docs/IDENTITY_DECISION.md). أي نسخة أخرى ليست مرجعًا ولا يُبنى عليها.
 >
@@ -95,7 +95,7 @@ PYTHONPATH=examples uao run examples/plan.json --fleet examples/fleet.json --inp
 # a body tenant naming another tenant is 403, a missing scope is 403 (ADR-0032)
 UAO_API_TOKENS="change-me:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read" uao serve --fleet examples/fleet.json --db uao.db --port 8700
 uao import ./some-tool --actor alice          # quarantine + scan, never auto-activates
-uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
+uao bench --capabilities 1000000 --agents 1000000 --messages 200000 --spread-invocations 20000
 ```
 
 ### HTTP API

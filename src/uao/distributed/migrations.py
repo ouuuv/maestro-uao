@@ -198,12 +198,31 @@ def _apply_v4(db: Database, c) -> None:
         _add_columns(db, c, table, columns)
 
 
+# V5 (A1378-M-034): expression index for the Person principal-uniqueness
+# lookup in enterprise/model.py, so a Person write no longer scans (and on
+# PostgreSQL locks) every Person row of the tenant. Partial on etype='Person'.
+# The expressions are total (malformed attrs from a raw backup restore yields
+# NULL, never an index-build/maintenance failure that wedges every startup);
+# they must stay textually in step with model._PRINCIPAL_EXPR for the planner
+# to use the index. Additive and idempotent (IF NOT EXISTS). On PostgreSQL
+# CREATE INDEX (non-concurrent, inside migration) blocks entities writes
+# while it builds; on a large table that is a maintenance-window cost.
+V5_INDEX = {
+    "sqlite": "CREATE INDEX IF NOT EXISTS ix_entities_person_principal ON entities"
+              "(tenant_id, ((CASE WHEN json_valid(attrs) THEN json_extract(attrs, '$.principal') END)),"
+              " ekey) WHERE etype='Person';",
+    "postgresql": "CREATE INDEX IF NOT EXISTS ix_entities_person_principal ON entities"
+                  r"""(tenant_id, (substring(attrs from '"principal"\s*:\s*"((?:[^"\\]|\\.)*)"')),"""
+                  " ekey) WHERE etype='Person';",
+}
+
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "core distributed state", lambda d: V1.format(**_TYPES[d]) + AUDIT_GUARD[d]),
     (2, "enterprise, human tasks, planning, task policies", lambda d: V2.format(**_TYPES[d])),
     # V3 DDL is dialect-checked and transactional (_apply_v3); the script slot is unused for it.
     (3, "artifact provenance (UAO-X04-001)", None),
     (4, "person registry + token person binding (A1109 H-005/H-008)", None),
+    (5, "person principal expression index (A1378-M-034)", lambda d: V5_INDEX[d]),
 ]
 
 
