@@ -1,9 +1,14 @@
 """HTTP connectors: generic JSON API, OpenAI-compatible models, and A2A agents.
 
-All outbound requests pass through :func:`guard_url` which blocks SSRF
-targets (loopback, private ranges, link-local / cloud metadata) unless the
-capability's ``permissions.network`` explicitly allows them, and enforces a
-host allow-list when one is declared.
+All outbound requests pass through :func:`guard_url`, which blocks SSRF
+targets (loopback, private ranges, link-local / cloud metadata).
+A1378-C-002: the registrar's ``permissions.network`` is a *request*, not
+a grant -- ``allow_private`` reaches a private target only when the
+operator also allows that exact ``host:port``
+(``OrchestratorConfig.operator_network_allow``), manifest
+``allow_ports`` no longer widens public ports by itself, and
+metadata/link-local stay blocked even with an operator entry. A manifest
+``allow`` host list only ever narrows.
 """
 from __future__ import annotations
 
@@ -43,42 +48,88 @@ def _normalize_ip(raw: str):
 _DEFAULT_ALLOWED_PORTS = frozenset({80, 443})
 
 
-def _allowed_ports(policy: dict) -> frozenset[int]:
-    """Default ports plus the policy's explicit ``allow_ports`` escape.
-
-    The escape is an enumerated list of ints; anything else (a bare int, a
-    string, ``"*"``, bools, out-of-range values) fails closed with a
-    classified block rather than being coerced into an opening.
-    """
-    extra = policy.get("allow_ports")
+def _validate_port_list(extra: Any, field: str) -> frozenset[int]:
+    """An enumerated list of ints, or fail closed (bare int, string,
+    ``"*"``, bools, out-of-range values are never coerced into openings)."""
     if extra is None:
-        return _DEFAULT_ALLOWED_PORTS
+        return frozenset()
     if not isinstance(extra, (list, tuple)) or any(
             isinstance(p, bool) or not isinstance(p, int)
             or not 1 <= p <= 65535 for p in extra):
         raise UAOError(ErrorCategory.SECURITY_BLOCK,
-                       "allow_ports must be a list of port numbers 1-65535",
+                       f"{field} must be a list of port numbers 1-65535",
                        retryable=False)
-    return _DEFAULT_ALLOWED_PORTS | frozenset(extra)
+    return frozenset(extra)
 
 
-def guard_url(url: str, network: Any) -> list[str]:
-    """Validate ``url`` against ``network`` policy; return pinned IPs.
+def parse_operator_network_allow(entries: Any) -> frozenset[tuple[str, int]]:
+    """Validate operator ``host:port`` entries (A1378-C-002).
 
-    DNS is always resolved and every answer checked: cloud-metadata and
-    link-local addresses are blocked even when the manifest declares
-    ``allow_private`` (self-declared private access must not reach the
-    metadata service through a DNS alias). Callers must connect to a
-    returned IP, never re-resolve, so a rebinding answer cannot swap a
-    public address for a private one between check and connect.
+    Exact host (hostname or IP literal; ``[v6]:port`` for IPv6) and exact
+    port -- no wildcards, no bare host, no metadata/link-local target
+    (those stay blocked at the guard even if listed, so listing one is a
+    configuration error worth refusing at startup).
+    """
+    if entries is None:
+        return frozenset()
+    if isinstance(entries, str) or not isinstance(entries, (list, tuple, set, frozenset)):
+        raise UAOError(ErrorCategory.INVALID_INPUT,
+                       "operator_network_allow must be a list of host:port entries",
+                       code="invalid_operator_network_allow", retryable=False)
+    out: set[tuple[str, int]] = set()
+    for entry in entries:
+        host = port_s = None
+        if isinstance(entry, str):
+            e = entry.strip()
+            if e.startswith("[") and "]:" in e:
+                host, _, port_s = e[1:].partition("]:")
+            elif e.count(":") == 1:
+                host, _, port_s = e.partition(":")
+        if not host or not port_s or not port_s.isdigit():
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           f"operator_network_allow entry {entry!r} is not host:port",
+                           code="invalid_operator_network_allow", retryable=False)
+        host = host.lower().rstrip(".")
+        port = int(port_s)
+        if (not 1 <= port <= 65535 or "*" in host or " " in host
+                or host in _METADATA_HOSTS):
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           f"operator_network_allow entry {entry!r} is not allowed",
+                           code="invalid_operator_network_allow", retryable=False)
+        try:
+            ip = _normalize_ip(host)
+        except ValueError:
+            ip = None
+        if ip is not None and (ip in _METADATA_IPS or ip.is_link_local):
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           f"operator_network_allow entry {entry!r} is a "
+                           "metadata/link-local target, which is always blocked",
+                           code="invalid_operator_network_allow", retryable=False)
+        out.add((host, port))
+    return frozenset(out)
 
-    Ports (A121-F-005): a target with any globally routable answer may
-    only be reached on 80/443 unless the policy enumerates more in
-    ``allow_ports``. ``allow_private`` is consent to reach non-global
-    targets -- local services legitimately live on custom ports -- so a
-    purely non-global answer set under ``allow_private`` is not
-    port-restricted; it never opens a public host's service ports, and
-    one global answer in a mixed set makes the port rule apply.
+
+def guard_url(url: str, network: Any, *,
+              operator_network_allow: Any = (),
+              operator_allow_private: bool = False,
+              operator_allow_ports: Any = ()) -> list[str]:
+    """Validate ``url``; return pinned IPs.
+
+    ``network`` is the registrar-declared request (A1378-C-002): its
+    ``allow_private``/``allow_ports`` grant nothing by themselves.
+    Private targets need the request *and* an operator ``host:port``
+    entry in ``operator_network_allow`` matching the URL host and port
+    exactly; a public target on a non-80/443 port needs such an entry
+    for that host:port. ``operator_allow_private`` /
+    ``operator_allow_ports`` are the trusted operator-policy form used
+    by the distributed webhook path (operator config, never a manifest).
+    A manifest ``allow`` list only narrows. Cloud-metadata and
+    link-local addresses are blocked under every policy, including an
+    operator entry naming the host. DNS is always resolved and every
+    answer checked; callers must connect to a returned IP, never
+    re-resolve, so a rebinding answer cannot swap a public address for
+    a private one between check and connect. One global answer in a
+    mixed set makes the public port rule apply (A121-F-005).
     """
     if network == "deny":
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "network access denied for this capability",
@@ -98,10 +149,21 @@ def guard_url(url: str, network: Any) -> list[str]:
     if url_port is not None and not 1 <= url_port <= 65535:
         raise UAOError(ErrorCategory.SECURITY_BLOCK,
                        f"port {url_port} is invalid", retryable=False)
-    allowed_ports = _allowed_ports(policy)
+    # Shape-check the registrar's port request even though it grants
+    # nothing alone: malformed policy fails closed, never coerced.
+    _validate_port_list(policy.get("allow_ports"), "allow_ports")
+    operator_ports = _validate_port_list(list(operator_allow_ports or ()),
+                                         "operator_allow_ports")
     port = url_port or (443 if u.scheme == "https" else 80)
+    operator_entries = parse_operator_network_allow(operator_network_allow)
+    operator_match = (host.rstrip("."), port) in operator_entries
     allow = policy.get("allow")
-    if allow and host not in allow:
+    if allow is not None and not (isinstance(allow, (list, tuple))
+                                  and all(isinstance(h, str) for h in allow)):
+        raise UAOError(ErrorCategory.SECURITY_BLOCK,
+                       "network allow must be a list of host names",
+                       retryable=False)
+    if allow and host not in [h.lower() for h in allow]:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, f"host {host!r} not in allow-list", retryable=False)
     if host in _METADATA_HOSTS:
         raise UAOError(ErrorCategory.SECURITY_BLOCK, "cloud metadata endpoints are blocked", retryable=False)
@@ -119,23 +181,27 @@ def guard_url(url: str, network: Any) -> list[str]:
         # neither is_private nor is_global, so the explicit flags alone
         # let it through. The flags stay because multicast (and the NAT64
         # well-known prefix) report is_global=True.
-        if not policy.get("allow_private") and (
+        private_granted = operator_allow_private or (
+            bool(policy.get("allow_private")) and operator_match)
+        if not private_granted and (
                 not ip.is_global or ip.is_private or ip.is_loopback
                 or ip.is_reserved or ip.is_multicast
                 or any(ip in net for net in _BLOCKED_NETWORKS)):
             raise UAOError(ErrorCategory.SECURITY_BLOCK, f"{host!r} resolves to a private address",
                            retryable=False)
-        # Port rule (A121-F-005): any globally routable answer makes this
-        # a public target, reachable only on an allowed port. The
-        # _BLOCKED_NETWORKS ranges report is_global on some versions, so
-        # they do not count as public here -- under allow_private they are
-        # the operator's declared private space, custom ports included.
-        if port not in allowed_ports and ip.is_global \
-                and not any(ip in net for net in _BLOCKED_NETWORKS):
+        # Port rule (A121-F-005, A1378-C-002): any globally routable
+        # answer makes this a public target, reachable only on 80/443, an
+        # operator port, or an operator host:port entry. The registrar's
+        # allow_ports request alone opens nothing. _BLOCKED_NETWORKS
+        # ranges report is_global on some versions, so they do not count
+        # as public here -- under an operator private grant they are the
+        # operator's declared private space, custom ports included.
+        if (port not in _DEFAULT_ALLOWED_PORTS and port not in operator_ports
+                and not operator_match and ip.is_global
+                and not any(ip in net for net in _BLOCKED_NETWORKS)):
             raise UAOError(ErrorCategory.SECURITY_BLOCK,
                            f"port {port} is not allowed for public targets "
-                           f"(allowed: {sorted(allowed_ports)}; enumerate "
-                           "more in permissions.network.allow_ports)",
+                           "(operator host:port policy required)",
                            retryable=False)
         if str(ip) not in pinned:
             pinned.append(str(ip))
@@ -238,7 +304,9 @@ class _HTTPBase(Connector):
         return h
 
     async def _request(self, method: str, url: str, body: Any, timeout: float) -> Any:
-        pinned = guard_url(url, (self.manifest.permissions or {}).get("network", {}))
+        pinned = guard_url(url, (self.manifest.permissions or {}).get("network", {}),
+                           operator_network_allow=getattr(
+                               self, "operator_network_allow", ()))
         data = None if body is None else json.dumps(body).encode()
         max_out = int((self.manifest.resource_limits or {}).get("max_output_bytes", 8 * 1024 * 1024))
         headers = self._headers()

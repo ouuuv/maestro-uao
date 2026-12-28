@@ -103,7 +103,7 @@ async def test_no_fallback_after_permanent_failure(orch):
 
 async def test_idempotency_prevents_duplicate_side_effects(orch):
     effects = []
-    orch.register(quick_manifest("pay"), lambda x: effects.append(x) or len(effects))
+    orch.register(quick_manifest("pay"), lambda x: effects.append(x) or len(effects), shared=True)
     envs = await asyncio.gather(*(orch.invoke("pay", "run", 100, idempotency_key="order-1") for _ in range(20)))
     again = await orch.invoke("pay", "run", 100, idempotency_key="order-1")
     assert effects == [100] and {e.output for e in envs} == {1} and again.output == 1

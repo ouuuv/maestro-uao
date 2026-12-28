@@ -36,7 +36,7 @@ from .observability import Metrics
 from .plan import Plan, TaskSpec, evaluate_when, resolve
 from .policy import (APPROVAL_TTL_DEFAULT_S, Effect, PolicyEngine, PolicyRequest,
                      validate_approval_ttl)
-from .registry import CapabilityRecord, CapabilityRegistry, Query
+from .registry import CapabilityRecord, CapabilityRegistry, Query, visible_to
 from .scopes import APPROVAL_DECIDE, INVOKE, require_scope
 from .resilience import Bulkhead, CircuitBreaker, RetryPolicy, TokenBucket
 from .schema import validate
@@ -156,6 +156,10 @@ class OrchestratorConfig:
     audit_invocations: bool = True
     checkpoint: bool = True
     max_plan_tasks: int = 100_000
+    #: Operator ``host:port`` entries a capability may reach on private
+    #: addresses / non-standard ports (A1378-C-002). Empty = none; the
+    #: registrar's manifest request alone grants nothing.
+    operator_network_allow: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -216,6 +220,8 @@ class Orchestrator:
                  events: EventLog | None = None, metrics: Metrics | None = None):
         self.config = config or OrchestratorConfig()
         _require_finite_positive("timeout", self.config.default_timeout)
+        from ..adapters.http import parse_operator_network_allow
+        parse_operator_network_allow(self.config.operator_network_allow)
         self.store = store or MemoryStore()
         # ``is not None``: an empty EventLog/registry is falsy via __len__;
         # truthiness here would silently swap in a different log/registry
@@ -225,7 +231,9 @@ class Orchestrator:
         self.registry = registry if registry is not None else CapabilityRegistry(
             self.events, breaker_threshold=self.config.breaker_threshold)
         self.policy = policy or PolicyEngine()
-        self.pool = pool or ConnectorPool(self.registry, secrets=secrets, actors=ActorRuntime(self.store))
+        self.pool = pool or ConnectorPool(
+            self.registry, secrets=secrets, actors=ActorRuntime(self.store),
+            operator_network_allow=tuple(self.config.operator_network_allow))
         self.metrics = metrics or Metrics()
         self.context = ContextEngine()
         self.memory = MemoryResolver()
@@ -242,12 +250,16 @@ class Orchestrator:
     # ================================================================ registration sugar
     def register(self, manifest: Any, factory: Callable[..., Any] | None = None, *,
                  activate: bool = True, owner_tenant: str = "default",
-                 actor: str = "system") -> CapabilityRecord:
+                 actor: str = "system", shared: bool = False) -> CapabilityRecord:
         """Trusted host registration: the capability's lifecycle owner is
         ``owner_tenant`` (``"default"`` for built-ins/local capabilities
-        unless the host provisions it for a tenant explicitly)."""
+        unless the host provisions it for a tenant explicitly).
+        ``shared=True`` is the operator's explicit all-tenant sharing
+        decision (A1378-C-001); without it a built-in is visible only to
+        its owner tenant and any ``permissions.tenants`` listed."""
         return self.registry.register(manifest, factory=factory, activate=activate,
-                                      owner_tenant=owner_tenant, actor=actor)
+                                      owner_tenant=owner_tenant, actor=actor,
+                                      shared=shared)
 
     # ================================================================ delegation engine
     async def invoke(self, capability: str | None = None, operation: str = "run", input: Any = None, *,
@@ -441,10 +453,10 @@ class Orchestrator:
         if op is None:
             return fail(UAOError(ErrorCategory.UNSUPPORTED_OPERATION,
                                  f"{rec.key} has no operation {operation!r}", retryable=False))
-        # A238-C-011 defense in depth: selection filters by tenant, and
-        # execution re-checks, so no candidate source can run a capability
-        # restricted to other tenants.
-        if rec.tenants is not None and tenant not in rec.tenants:
+        # A238-C-011 + A1378-C-001 defense in depth: selection filters by
+        # visibility, and execution re-checks, so no candidate source can
+        # run a capability unshared with the invoking tenant.
+        if not visible_to(rec, tenant):
             return fail(UAOError(ErrorCategory.AUTHORIZATION,
                                  "capability is restricted to other tenants",
                                  code="tenant_restricted", retryable=False))
@@ -993,7 +1005,7 @@ class Orchestrator:
         """
         catalog = [{"capability": r.capability_id, "operations": list(r.ops), "kind": r.kind.value,
                     "tags": sorted(r.tags)} for r in self.registry.search(state="ACTIVE", limit=200)
-                   if r.tenants is None or tenant in r.tenants]
+                   if visible_to(r, tenant)]
         env = await self.invoke(planner, "plan", {"goal": goal, "catalog": catalog, "context": context or {}},
                                 tenant=tenant, actor=actor)
         if not env.ok:

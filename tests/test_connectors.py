@@ -15,8 +15,16 @@ from uao.testing import ContractCase, contract_test
 PY = "{python}"
 
 
-def cfg():
-    return OrchestratorConfig(retry=RetryPolicy(max_attempts=2, base_delay=0.001))
+def cfg(url=None):
+    # A1378-C-002: loopback test services need the operator host:port
+    # entry; the manifest allow_private request alone grants nothing.
+    allow = ()
+    if url:
+        from urllib.parse import urlsplit
+        u = urlsplit(url)
+        allow = (f"{u.hostname}:{u.port}",)
+    return OrchestratorConfig(retry=RetryPolicy(max_attempts=2, base_delay=0.001),
+                              operator_network_allow=allow)
 
 
 def manifest(cid, protocol, ops, **kw):
@@ -125,7 +133,7 @@ LOCAL = {"network": {"allow_private": True}}
 async def test_http_json_connector(http_server, monkeypatch):
     monkeypatch.setenv("TEST_TOKEN", "s3cr3t")
     monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "TEST_TOKEN")  # operator allow-list
-    orch = Orchestrator(config=cfg())
+    orch = Orchestrator(config=cfg(http_server))
     orch.register(manifest("svc.http", "http-json", ["echo", "limited", "broken"], endpoint=http_server,
                            permissions=LOCAL, auth_profile="env:TEST_TOKEN"))
     env = await orch.invoke("svc.http", "echo", {"x": 1})
@@ -150,7 +158,7 @@ async def test_ssrf_guard_blocks_private_by_default(http_server):
 async def test_openai_compatible_model(http_server, monkeypatch):
     monkeypatch.setenv("LLM_KEY", "k")
     monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "LLM_KEY")
-    orch = Orchestrator(config=cfg())
+    orch = Orchestrator(config=cfg(http_server))
     orch.register(manifest("model.local", "openai-chat", ["chat"], kind="model", endpoint=http_server + "/v1",
                            permissions=LOCAL, auth_profile="env:LLM_KEY", config={"model": "tiny"},
                            cost={"per_1k_in": 1.0, "per_1k_out": 2.0}))
@@ -161,7 +169,7 @@ async def test_openai_compatible_model(http_server, monkeypatch):
 
 async def test_missing_credential_is_authentication_error(http_server, monkeypatch):
     monkeypatch.setenv("UAO_AUTH_ENV_ALLOWLIST", "DEFINITELY_NOT_SET_123")
-    orch = Orchestrator(config=cfg())
+    orch = Orchestrator(config=cfg(http_server))
     orch.register(manifest("model.nokey", "openai-chat", ["chat"], endpoint=http_server + "/v1",
                            permissions=LOCAL, auth_profile="env:DEFINITELY_NOT_SET_123"))
     env = await orch.invoke("model.nokey", "chat", {"prompt": "x"})
@@ -169,7 +177,7 @@ async def test_missing_credential_is_authentication_error(http_server, monkeypat
 
 
 async def test_a2a_connector(http_server):
-    orch = Orchestrator(config=cfg())
+    orch = Orchestrator(config=cfg(http_server))
     orch.register(manifest("agent.remote", "a2a", ["greet"], kind="agent", endpoint=http_server + "/a2a",
                            permissions=LOCAL))
     env = await orch.invoke("agent.remote", "greet", "world")

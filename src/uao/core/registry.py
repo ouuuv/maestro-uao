@@ -23,14 +23,21 @@ Design for scale (see docs/adr/0002-registry-at-scale.md):
   explicitly. A lifecycle/state mutation naming a non-owner tenant is
   refused (``AUTHORIZATION`` / HTTP 403) with a ``*_denied`` audit event
   attributed to the owner tenant and one to the attempting tenant --
-  except a capability hidden from the attempting tenant by
-  ``permissions.tenants``, which answers exactly as a missing key
+  except a capability hidden from the attempting tenant (A1378-C-001), which answers exactly as a missing key
   (``capability_not_found`` / HTTP 404, audit event to the owner only)
   so the refusal is not an existence/owner oracle;
   registering a key or a new version of a ``capability_id`` owned by another
-  tenant is refused the same way. Ownership gates lifecycle writes, not
-  invocation: the catalog stays shared for execution (subject to
-  ``permissions.tenants``). Documented exception: in-process calls that
+  tenant is refused the same way.
+* **Fail-closed visibility (A1378-C-001).** Absent ``permissions.tenants``
+  no longer means all tenants. :func:`visible_to` is the single rule --
+  owner tenant, a tenant explicitly listed in ``permissions.tenants``, or
+  an operator-shared record (``shared=True`` passed by trusted host code
+  at registration; a manifest cannot self-share and ``"*"`` is refused).
+  ``default``-owned built-ins are not auto-shared: the operator shares
+  them explicitly or provisions them per tenant. The rule applies to
+  listing, counters, single GET, explicit and query selection, execution
+  and the planning catalog; a capability hidden from a tenant answers
+  exactly as a missing one. Documented exception: in-process calls that
   pass no tenant (``tenant=None``) are the trusted host/operator path
   (importer gates, fleet loading, provisioning) -- host code already has
   full process access; the HTTP layer always passes the token's tenant.
@@ -109,9 +116,10 @@ class CapabilityRecord:
 
     __slots__ = ("key", "capability_id", "version", "kind", "state", "risk", "tags", "ops",
                  "revision", "owner", "owner_tenant", "protocol", "cost", "weight", "health",
-                 "tenants", "registered_by", "evidence_ref", "approval_ref")
+                 "tenants", "shared", "registered_by", "evidence_ref", "approval_ref")
 
-    def __init__(self, m: Manifest, owner_tenant: str = DEFAULT_OWNER_TENANT):
+    def __init__(self, m: Manifest, owner_tenant: str = DEFAULT_OWNER_TENANT,
+                 shared: bool = False):
         self.key = _intern(m.key)
         self.capability_id = _intern(m.capability_id)
         self.version = _intern(m.version)
@@ -130,8 +138,23 @@ class CapabilityRecord:
         self.cost = float(m.cost.get("per_call", 0.0)) if m.cost else 0.0
         self.weight = float(m.config.get("weight", 1.0)) if m.config else 1.0
         self.health: HealthStats | None = None
+        # A1378-C-001: ``tenants`` is the explicit share list only; absent
+        # or empty shares with nobody beyond the owner. A bare string,
+        # non-string entries or "*" fail closed at registration instead of
+        # being coerced into an opening.
         tenants = m.permissions.get("tenants") if m.permissions else None
-        self.tenants = frozenset(tenants) if tenants else None  # None == all tenants
+        if tenants is None:
+            self.tenants = frozenset()
+        elif (isinstance(tenants, (list, tuple)) and all(
+                isinstance(t, str) and t and t != "*" for t in tenants)):
+            self.tenants = frozenset(_intern(t) for t in tenants)
+        else:
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "permissions.tenants must be a list of tenant names",
+                           code="invalid_tenants", retryable=False)
+        # Operator-only sharing, set by trusted host code at registration;
+        # never read from the manifest.
+        self.shared = bool(shared)
         self.registered_by = ""
         self.evidence_ref = ""
         self.approval_ref = ""
@@ -147,9 +170,25 @@ class CapabilityRecord:
                 "tags": sorted(self.tags), "operations": list(self.ops), "revision": self.revision,
                 "owner": self.owner, "owner_tenant": self.owner_tenant,
                 "protocol": self.protocol, "cost_per_call": self.cost,
+                "shared": self.shared,
                 "registered_by": self.registered_by, "evidence_ref": self.evidence_ref,
                 "approval_ref": self.approval_ref,
                 "health": self.health.to_dict() if self.health else None}
+
+
+def visible_to(rec: CapabilityRecord, tenant: str | None) -> bool:
+    """The single A1378-C-001 visibility rule, fail-closed.
+
+    ``tenant=None`` is the documented trusted host/operator path. Any
+    named tenant sees a capability only as its owner, when explicitly
+    listed in ``permissions.tenants``, or when the operator registered
+    it ``shared=True``. Absence of a share list shares with nobody.
+    """
+    if tenant is None:
+        return True
+    if not isinstance(tenant, str) or not tenant:
+        return False
+    return rec.shared or tenant == rec.owner_tenant or tenant in rec.tenants
 
 
 class ManifestStore:
@@ -329,9 +368,10 @@ class CapabilityRegistry:
         self._active: set[str] = set()
         # H-003: visibility counters so /stats and unfiltered /capabilities
         # totals are O(1), not a scan of every registered capability.
-        # ``tenants is None`` == visible to all; restricted records count
-        # only toward their listed tenants.  Records are never removed and
-        # ``tenants`` never changes, so counters only grow at registration.
+        # A1378-C-001: only operator-shared records count toward everyone;
+        # others count toward their owner plus explicitly listed tenants.
+        # Records are never removed and visibility never changes, so
+        # counters only grow at registration.
         self._visible_all = 0
         self._visible_by_tenant: dict[str, int] = {}
         self._by_state: dict[str, int] = {}
@@ -351,7 +391,7 @@ class CapabilityRegistry:
         attempt in its ``/events``; one to the attempting tenant so the
         attempt is on its own record. The capability is never touched.
 
-        ``hidden`` (the capability is restricted by ``permissions.tenants``
+        ``hidden`` (the capability is not visible to the tenant, A1378-C-001)
         away from the attempting tenant): the refusal answers exactly as
         a missing key (``capability_not_found`` / HTTP 404, no owner
         named) and the audit event goes to the owner only, so neither
@@ -391,7 +431,7 @@ class CapabilityRegistry:
         if tenant is not None and tenant != rec.owner_tenant:
             event_type = ("capability.state_change_denied" if action == "state_change"
                           else "capability.mutation_denied")
-            hidden = rec.tenants is not None and tenant not in rec.tenants
+            hidden = not visible_to(rec, tenant)
             self._deny_ownership(event_type, rec.key, owner_tenant=rec.owner_tenant,
                                  tenant=tenant, actor=actor, action=action, data=data,
                                  hidden=hidden)
@@ -399,7 +439,8 @@ class CapabilityRegistry:
     def register(self, manifest: Manifest | dict[str, Any], *, factory: Callable[..., Any] | None = None,
                  activate: bool = False, actor: str = "system", emit: bool = True,
                  owner_tenant: str = DEFAULT_OWNER_TENANT,
-                 scopes: frozenset[str] | None = None) -> CapabilityRecord:
+                 scopes: frozenset[str] | None = None,
+                 shared: bool = False) -> CapabilityRecord:
         """Register a capability. It starts ``DISCOVERED`` unless ``activate`` is set.
 
         ``owner_tenant`` is the authoritative lifecycle owner, bound from
@@ -410,10 +451,18 @@ class CapabilityRegistry:
         audit event to the owner; the manifest's ``owner`` label never
         binds ownership.
 
+        ``shared=True`` is the operator's explicit decision to make the
+        capability visible/invocable by every tenant (A1378-C-001); it is
+        a host-code parameter only and is never read from the manifest,
+        so the HTTP registration path cannot set it.
+
         ``activate=True`` walks the full gated path (QUARANTINED → … → ACTIVE),
         recording each step, and is meant for trusted, internally-built
         capabilities. External imports must go through :mod:`uao.importer`.
         """
+        if not isinstance(shared, bool):
+            raise UAOError(ErrorCategory.INVALID_INPUT, "shared must be a boolean",
+                           code="invalid_shared", retryable=False)
         if not isinstance(owner_tenant, str) or not owner_tenant:
             raise UAOError(ErrorCategory.INVALID_INPUT, "owner_tenant must be a non-empty string",
                            code="invalid_owner_tenant", retryable=False)
@@ -468,7 +517,7 @@ class CapabilityRegistry:
                                "(versions are immutable; publish a new version)",
                                code="duplicate_capability", retryable=False)
             else:
-                rec = CapabilityRecord(m, owner_tenant=owner_tenant)
+                rec = CapabilityRecord(m, owner_tenant=owner_tenant, shared=shared)
                 rec.registered_by = actor
                 self.manifests.put(m)
                 self._records[rec.key] = rec
@@ -484,10 +533,10 @@ class CapabilityRegistry:
                 for t in rec.tags:
                     self._by_tag.setdefault(t, set()).add(rec.key)
                 self._by_state[rec.state.value] = self._by_state.get(rec.state.value, 0) + 1
-                if rec.tenants is None:
+                if rec.shared:
                     self._visible_all += 1
                 else:
-                    for t in rec.tenants:
+                    for t in {rec.owner_tenant, *rec.tenants}:
                         self._visible_by_tenant[t] = self._visible_by_tenant.get(t, 0) + 1
                 if factory is not None:
                     self._factories[rec.key] = factory
@@ -497,8 +546,7 @@ class CapabilityRegistry:
                 owner_tenant=denied.owner_tenant, tenant=owner_tenant,
                 actor=actor, action="register",
                 data={"capability_id": m.capability_id, "version": m.version},
-                hidden=denied.tenants is not None
-                and owner_tenant not in denied.tenants)
+                hidden=not visible_to(denied, owner_tenant))
         if emit:
             self.events.emit("capability.registered", "uao.registry", rec.key, actor=actor,
                              tenant=rec.owner_tenant,
@@ -513,7 +561,7 @@ class CapabilityRegistry:
     def register_many(self, manifests: Iterable[Manifest], *, activate: bool = False,
                       factory: Callable[..., Any] | None = None,
                       owner_tenant: str = DEFAULT_OWNER_TENANT,
-                      actor: str = "system") -> int:
+                      actor: str = "system", shared: bool = False) -> int:
         """Bulk registration for large fleets (one summary event instead of N*6).
 
         Trusted host path: ``activate=True`` sets ACTIVE directly, as
@@ -525,7 +573,7 @@ class CapabilityRegistry:
         n = 0
         for m in manifests:
             rec = self.register(m, factory=factory, emit=False,
-                                owner_tenant=owner_tenant, actor=actor)
+                                owner_tenant=owner_tenant, actor=actor, shared=shared)
             if activate:
                 with self._lock:
                     self._by_state[rec.state.value] -= 1
@@ -769,7 +817,7 @@ class CapabilityRegistry:
                     return items, total, True  # page incomplete; total stays exact
                 scanned += 1
                 r = self._records[key]
-                if r.tenants is not None and tenant not in r.tenants:
+                if not visible_to(r, tenant):
                     continue
                 if skipped < offset:
                     skipped += 1
@@ -797,7 +845,7 @@ class CapabilityRegistry:
                 break
             scanned += 1
             r = self._records[key]
-            if r.tenants is not None and tenant not in r.tenants:
+            if not visible_to(r, tenant):
                 continue
             if kind and r.kind.value != kind:
                 continue
@@ -842,11 +890,12 @@ class CapabilityRegistry:
         """Rank ACTIVE capabilities for a request. Explainable and bounded."""
         if q.capability_id:
             rec = self.resolve(q.capability_id)
-            # A238-C-011: the explicit path applies the same tenant
-            # restriction as search; a restricted capability is simply
+            # A238-C-011 + A1378-C-001: the explicit path applies the same
+            # visibility rule as search; an unshared capability is simply
             # not a candidate for another tenant (no existence signal
-            # beyond the ordinary no-candidate outcome).
-            if q.tenant and rec.tenants is not None and q.tenant not in rec.tenants:
+            # beyond the ordinary no-candidate outcome). ``q.tenant=None``
+            # stays the trusted host path.
+            if not visible_to(rec, q.tenant):
                 return []
             return [Candidate(rec, 1.0, ["explicit capability"])]
         sets: list[set[str]] = [self._active]
@@ -867,7 +916,7 @@ class CapabilityRegistry:
                 if key in exclude or any(key not in s for s in rest):
                     continue
                 r = self._records[key]
-                if q.tenant and r.tenants is not None and q.tenant not in r.tenants:
+                if not visible_to(r, q.tenant):
                     continue
                 if max_risk is not None and RISK_ORDER[r.risk] > max_risk:
                     continue

@@ -105,9 +105,9 @@ handle and creates no new pending approval. Presenting a handle for a
 call that needs no approval is refused explicitly, never ignored and
 executed. ``task_id`` in the body is not accepted as an approval scope
 (it cannot consume a grant); only the server-issued handle can. A
-malformed ``approval_id`` (non-string, wrong shape, over-long) is 400. Capabilities are a shared catalog: entries whose manifest
-``permissions.tenants`` restricts them to other tenants are hidden (404 by
-key). ``/stats`` counts attributable to a tenant (workflows, pending
+malformed ``approval_id`` (non-string, wrong shape, over-long) is 400. Capabilities are fail-closed per tenant (A1378-C-001): only the owner,
+explicitly listed ``permissions.tenants``, or operator-shared records are
+visible (404 by key otherwise). ``/stats`` counts attributable to a tenant (workflows, pending
 approvals, visible capabilities) are tenant-scoped, while pool/inflight/
 event-sequence figures and ``/metrics`` remain global operational
 aggregates with no tenant labels -- that is a deliberate decision, not an
@@ -122,8 +122,8 @@ a ``capability_id`` owned by another tenant -- is refused 403 with a
 victim's ``/events``) and one to the attempting tenant; a capability
 hidden from the attempting tenant by ``permissions.tenants`` answers a
 state change 404 exactly as a missing key (audit event to the owner
-only), matching the single-GET hiding. Execution stays
-a shared catalog. There are still no API roles beyond this ownership:
+only), matching the single-GET hiding. Execution follows
+the same visibility rule. There are still no API roles beyond this ownership:
 any valid token can call every endpoint, subject to the tenant and
 ownership checks above.
 
@@ -211,7 +211,7 @@ import urllib.parse
 from typing import Any, Callable, Iterable
 
 from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
-from ..core.registry import Query
+from ..core.registry import Query, visible_to
 from ..core.scopes import (ALL_SCOPES, APPROVAL_DECIDE, CAPABILITY_ACTIVATE,
                            CAPABILITY_WRITE, INVOKE, READ, STATS_READ)
 from ..core.types import ErrorCategory, LifecycleState, UAOError
@@ -1191,7 +1191,7 @@ class APIServer:
                     return 201, rec.to_dict(), "application/json", {}
                 if len(parts) == 2 and method == "GET":
                     rec = o.registry.get(parts[1])
-                    if rec.tenants is not None and tenant not in rec.tenants:
+                    if not visible_to(rec, tenant):
                         return 404, {"error": "capability not found"}, "application/json", {}
                     return 200, {**rec.to_dict(), "manifest": o.registry.manifest(rec.key).to_dict()}, "application/json", {}
                 if len(parts) == 3 and parts[2] == "state" and method == "POST":

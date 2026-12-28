@@ -95,8 +95,11 @@ class Relay:
                 err = None
                 try:
                     from ..adapters.http import guard_url
-                    pinned = guard_url(s["url"], {"allow_private": self.allow_private,
-                                                  "allow_ports": list(self.allowed_ports)})
+                    # Operator policy from config (A1378-C-002), never a
+                    # subscriber-declared manifest field.
+                    pinned = guard_url(s["url"], {},
+                                       operator_allow_private=self.allow_private,
+                                       operator_allow_ports=list(self.allowed_ports))
                     secret = resolve_secret(s["secret_ref"])
                     if secret:
                         headers["X-UAO-Signature"] = sign(secret, body, ts)
@@ -165,8 +168,8 @@ def create_subscription(db: Database, p: Principal, *, url: str, topics: list[st
     tenant = p.tenant_id
     if tenant == "*":
         raise PermissionError("subscriptions are tenant scoped")
-    guard_url(url, {"allow_private": allow_private,
-                    "allow_ports": list(allowed_ports)})
+    guard_url(url, {}, operator_allow_private=allow_private,
+              operator_allow_ports=list(allowed_ports))
     if secret_ref and not secret_ref.startswith("env:"):
         raise ValueError("secret_ref must be an env: reference; raw secrets are not stored")
     sid = "sub_" + uuid.uuid4().hex[:12]

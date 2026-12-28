@@ -23,12 +23,12 @@ Model pinned here:
 * Re-registering a key -- or any new version of a ``capability_id`` --
   owned by another tenant is refused 403 (no version-shadowing hijack);
   the owner re-registering the same key keeps the duplicate error.
-* Execution stays a shared catalog: ownership gates lifecycle writes,
-  not invocation (``permissions.tenants`` still gates visibility/use).
-  A capability hidden from the attempting tenant by
-  ``permissions.tenants`` answers a state change exactly as a missing
-  key (404, no owner named, denied event to the owner only), matching
-  the single-GET hiding; a visible-but-not-owned capability is 403.
+* A1378-C-001 supersedes the shared catalog: visibility/invocation are
+  owner-or-explicitly-listed-or-operator-shared, fail-closed. A
+  capability hidden from the attempting tenant answers a state change
+  exactly as a missing key (404, no owner named, denied event to the
+  owner only), matching the single-GET hiding; a visible-but-not-owned
+  (e.g. operator-shared) capability is 403.
 * Documented exception: in-process calls that pass no tenant
   (``tenant=None``) are the trusted host/operator path (importer gates,
   fleet loader, tests) -- host code already has full process access.
@@ -78,7 +78,7 @@ async def _events(call, token, type_prefix="capability"):
     return json.loads(body)["items"]
 
 
-async def test_cross_tenant_disable_denied_403_and_victim_still_invocable():
+async def test_cross_tenant_disable_denied_404_and_victim_still_invocable():
     orch = Orchestrator()
     orch.register(quick_manifest("a-tool"), lambda s: s.upper(),
                   owner_tenant="tenant-a")
@@ -87,7 +87,9 @@ async def test_cross_tenant_disable_denied_403_and_victim_still_invocable():
         code, body = await call("POST", "/capabilities/a-tool@1.0.0/state",
                                 {"to": "DISABLED", "reason": "sabotage"},
                                 token="tok-b")
-        assert code == 403, body
+        # Hidden from tenant-b (A1378-C-001): answers as missing, no owner.
+        assert code == 404, body
+        assert "tenant-a" not in body
         # Untouched and still invocable by the owner.
         code, body = await call("GET", "/capabilities/a-tool@1.0.0", token="tok-a")
         rec = json.loads(body)
@@ -96,8 +98,8 @@ async def test_cross_tenant_disable_denied_403_and_victim_still_invocable():
                                 {"capability": "a-tool", "input": "hi"},
                                 token="tok-a")
         assert json.loads(body)["output"] == "HI"
-        # Audit: the victim sees the denied attempt in its own /events,
-        # and the attempter sees its attempt in theirs.
+        # Audit: the victim sees the denied attempt in its own /events;
+        # the attempter's /events must not confirm the hidden capability.
         denied_a = [e for e in await _events(call, "tok-a")
                     if e["type"] == "capability.state_change_denied"]
         assert len(denied_a) == 1
@@ -109,7 +111,7 @@ async def test_cross_tenant_disable_denied_403_and_victim_still_invocable():
         assert denied_a[0]["data"]["to"] == "DISABLED"
         denied_b = [e for e in await _events(call, "tok-b")
                     if e["type"] == "capability.state_change_denied"]
-        assert len(denied_b) == 1 and denied_b[0]["tenant"] == "tenant-b"
+        assert denied_b == []
         # The owner can still disable its own capability, and that state
         # change is attributed to the owner tenant (not "default", and
         # not visible to tenant-b).
@@ -140,10 +142,11 @@ async def test_api_registration_binds_owner_tenant_from_token_not_manifest():
         assert code == 201, body
         rec = json.loads(body)
         assert rec["owner_tenant"] == "tenant-a"
-        # B cannot move A's freshly registered capability through lifecycle.
+        # B cannot move A's freshly registered capability; it is hidden
+        # from B, so the refusal answers as missing (A1378-C-001).
         code, _ = await call("POST", "/capabilities/a-api-tool@1.0.0/state",
                              {"to": "QUARANTINED"}, token="tok-b")
-        assert code == 403
+        assert code == 404
         # B cannot re-register A's key, nor shadow the id with a new version.
         code, _ = await call("POST", "/capabilities", {"manifest": man},
                              token="tok-b")
@@ -175,12 +178,14 @@ async def test_api_registration_binds_owner_tenant_from_token_not_manifest():
 
 async def test_builtin_default_owned_shared_but_not_tenant_disableable():
     orch = Orchestrator()
-    orch.register(quick_manifest("upper"), lambda s: s.upper())  # built-in/local
+    # Operator explicitly shares the built-in (A1378-C-001); without
+    # shared=True it would be visible to tenant "default" only.
+    orch.register(quick_manifest("upper"), lambda s: s.upper(), shared=True)
     srv, call = await _serve(orch)
     try:
         code, body = await call("GET", "/capabilities/upper@1.0.0", token="tok-b")
         assert json.loads(body)["owner_tenant"] == "default"
-        # Shared catalog: B may invoke it...
+        # Operator-shared: B may invoke it...
         code, body = await call("POST", "/invoke",
                                 {"capability": "upper", "input": "hi"},
                                 token="tok-b")
@@ -210,8 +215,9 @@ def test_core_transition_ownership_enforced_in_registry():
     with pytest.raises(UAOError) as exc:
         reg.transition(rec.key, LifecycleState.DISABLED, actor="bob",
                        tenant="tenant-b", reason="sabotage")
-    assert exc.value.category is ErrorCategory.AUTHORIZATION
-    assert exc.value.code == "capability_not_owned"
+    # Hidden from tenant-b: answers as missing, naming no owner.
+    assert exc.value.code == "capability_not_found"
+    assert "tenant-a" not in exc.value.safe_message
     assert reg.get(rec.key).state is LifecycleState.ACTIVE
     with pytest.raises(UAOError):
         reg.disable(rec.key, actor="bob", tenant="tenant-b")
@@ -222,9 +228,9 @@ def test_core_transition_ownership_enforced_in_registry():
     with pytest.raises(UAOError):
         reg.reset_health(rec.key, tenant="tenant-b")
     denied = [e for e in reg.events if e.type.endswith("_denied")]
-    # One copy for the owner tenant, one for the attempting tenant,
-    # per refused mutation (2 state changes + pin/bind/reset).
-    assert {e.tenant for e in denied} == {"tenant-a", "tenant-b"}
+    # Hidden from tenant-b (A1378-C-001): denied events go to the owner
+    # only, per refused mutation (2 state changes + pin/bind/reset).
+    assert {e.tenant for e in denied} == {"tenant-a"}
     assert len([e for e in denied if e.tenant == "tenant-a"]) == 5
     assert {e.data["action"] for e in denied} == {
         "state_change", "pin", "bind_factory", "reset_health"}

@@ -49,9 +49,9 @@ class Harness:
         self.effects = effects
         self.orch = Orchestrator()
         self.orch.register(quick_manifest("deploy", risk_class="high"),
-                           lambda x: effects.append(x) or {"deployed": x})
+                           lambda x: effects.append(x) or {"deployed": x}, shared=True)
         self.orch.register(quick_manifest("echo", risk_class="low"),
-                           lambda x: effects.append(("echo", x)) or x)
+                           lambda x: effects.append(("echo", x)) or x, shared=True)
         # ADR-0032 (A238-C-003) tokens carry explicit role scopes; these
         # tests exercise invoke plus the approval decide/read routes.
         _scopes = "invoke+approval:decide+read"

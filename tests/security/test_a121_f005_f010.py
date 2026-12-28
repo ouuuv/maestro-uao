@@ -68,11 +68,15 @@ def test_f005_default_ports_accepted(monkeypatch, url):
 
 def test_f005_explicit_allow_ports_escape(monkeypatch):
     _fake_dns(monkeypatch, {"example.com": ["93.184.216.34"]})
-    assert guard_url("https://example.com:8443/",
-                     {"allow_ports": [8443]}) == ["93.184.216.34"]
-    # The escape extends the default set; it does not open other ports.
+    # A1378-C-002: manifest allow_ports is a request; the operator
+    # host:port entry is the grant. It opens no other port.
     with pytest.raises(UAOError):
-        guard_url("https://example.com:22/", {"allow_ports": [8443]})
+        guard_url("https://example.com:8443/", {"allow_ports": [8443]})
+    assert guard_url("https://example.com:8443/", {"allow_ports": [8443]},
+                     operator_network_allow=("example.com:8443",)) == ["93.184.216.34"]
+    with pytest.raises(UAOError):
+        guard_url("https://example.com:22/", {"allow_ports": [8443]},
+                  operator_network_allow=("example.com:8443",))
 
 
 @pytest.mark.parametrize("bad", [[0], [65536], [-1], ["8443"], [True], [8443.0],
@@ -100,8 +104,8 @@ def test_f005_allow_private_does_not_open_public_service_ports(monkeypatch):
                             "svc.internal": ["10.0.0.5"]})
     with pytest.raises(UAOError):
         guard_url("http://example.com:22/", {"allow_private": True})
-    assert guard_url("http://svc.internal:11434/",
-                     {"allow_private": True}) == ["10.0.0.5"]
+    assert guard_url("http://svc.internal:11434/", {"allow_private": True},
+                     operator_network_allow=("svc.internal:11434",)) == ["10.0.0.5"]
     # Mixed answers: one global answer makes the port rule apply.
     _fake_dns(monkeypatch, {"mixed.example": ["10.0.0.5", "93.184.216.34"]})
     with pytest.raises(UAOError):
@@ -254,7 +258,7 @@ def test_f009_invalid_limit_config_refused():
 # --------------------------------------------------------------------- F-010
 def _echo_orch():
     orch, effects = Orchestrator(), []
-    orch.register(quick_manifest("echo"), lambda x: effects.append(x) or x)
+    orch.register(quick_manifest("echo"), lambda x: effects.append(x) or x, shared=True)
     return orch, effects
 
 

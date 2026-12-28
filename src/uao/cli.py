@@ -67,15 +67,28 @@ def load_fleet(orch: Orchestrator, path: str) -> int:
     for item in data.get("capabilities", []):
         raw = item.get("manifest") or _read(str(base / item["manifest_file"]))
         factory = _load_obj(item["factory"]) if item.get("factory") else None
+        # Fleet file is operator-authored: ``shared``/``owner_tenant``
+        # here are the operator's provisioning decision (A1378-C-001),
+        # never read from the manifest itself.
         orch.registry.register(parse_manifest(raw), factory=factory, activate=item.get("activate", True),
-                               actor="fleet-loader", owner_tenant="default")
+                               actor="fleet-loader",
+                               owner_tenant=item.get("owner_tenant", "default"),
+                               shared=item.get("shared", False))
         n += 1
     return n
 
 
 def _orch(args: argparse.Namespace) -> Orchestrator:
+    import os
+    from .core.orchestrator import OrchestratorConfig
     store = SQLiteStore(args.db) if getattr(args, "db", None) else MemoryStore()
-    orch = Orchestrator(store=store)
+    # Operator network policy (A1378-C-002): exact host:port entries from
+    # --allow-network-host and/or UAO_OPERATOR_NETWORK_ALLOW (comma list).
+    entries = list(getattr(args, "allow_network_host", None) or ())
+    entries += [e.strip() for e in
+                os.environ.get("UAO_OPERATOR_NETWORK_ALLOW", "").split(",") if e.strip()]
+    orch = Orchestrator(store=store, config=OrchestratorConfig(
+        operator_network_allow=tuple(entries)))
     if getattr(args, "fleet", None):
         n = load_fleet(orch, args.fleet)
         print(f"loaded {n} capabilities from {args.fleet}", file=sys.stderr)
@@ -150,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--allow-insecure-token-file-permissions", action="store_true",
                    help="start even if the tokens file is group/world-accessible "
                         "(default: refuse startup; the file holds bearer tokens)")
+    s.add_argument("--allow-network-host", action="append", metavar="HOST:PORT",
+                   help="operator policy: exact host:port a capability may reach on a "
+                        "private address or non-standard port when its manifest "
+                        "requests allow_private (repeatable; A1378-C-002)")
     s.add_argument("--tokens-file",
                    help="file of API token entries (token:actor:tenant[;exp=<unix>], "
                         "one per line), re-read on change for no-downtime rotation; "
@@ -159,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--fleet")
     r.add_argument("--db")
     r.add_argument("--inputs")
+    r.add_argument("--allow-network-host", action="append", metavar="HOST:PORT",
+                   help="operator host:port network policy (see serve)")
     i = sub.add_parser("import")
     i.add_argument("path")
     i.add_argument("--actor", required=True)

@@ -213,7 +213,7 @@ async def test_ssl_error_is_security_block_not_transient(monkeypatch):
     from uao.adapters.http import HTTPJSONConnector
     from uao.core.types import ErrorCategory
 
-    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net, **kw: ["93.184.216.34"])
 
     class FakeSock:
         def settimeout(self, t):
@@ -271,7 +271,7 @@ async def test_ssl_handshake_error_is_transient_not_security_block(monkeypatch):
     from uao.adapters.http import HTTPJSONConnector
     from uao.core.types import ErrorCategory
 
-    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net, **kw: ["93.184.216.34"])
 
     class FakeSock:
         def settimeout(self, t):
@@ -375,7 +375,7 @@ async def test_ssl_error_after_request_sent_is_not_retryable(monkeypatch):
     from uao.adapters.http import HTTPJSONConnector
     from uao.core.types import ErrorCategory
 
-    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: ["93.184.216.34"])
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net, **kw: ["93.184.216.34"])
 
     class FakeSock:
         def settimeout(self, t):
@@ -419,7 +419,7 @@ async def test_ssl_error_after_request_sent_is_not_retryable(monkeypatch):
 def _fake_http(monkeypatch, pinned, conn_cls, sock_cls=None):
     import uao.adapters.http as http_mod
 
-    monkeypatch.setattr(http_mod, "guard_url", lambda url, net: pinned)
+    monkeypatch.setattr(http_mod, "guard_url", lambda url, net, **kw: pinned)
 
     class FakeSock:
         def settimeout(self, t):

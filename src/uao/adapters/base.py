@@ -47,6 +47,9 @@ class Connector(abc.ABC):
     def __init__(self, manifest: Manifest, *, factory: Callable[..., Any] | None = None,
                  secrets: "SecretResolver | None" = None):
         self.manifest = manifest
+        #: Operator host:port network policy (A1378-C-002), injected by
+        #: the pool from operator config; never manifest-declared.
+        self.operator_network_allow: tuple[str, ...] = ()
         self.factory = factory
         self.secrets = secrets or SecretResolver()
         self.usage = Usage()

@@ -36,7 +36,7 @@ def _call(base, method, path, body=None, token=None):
 
 async def _serve(tokens):
     orch = Orchestrator()
-    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper())
+    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper(), shared=True)
     srv = APIServer(orch, port=0, tokens=tokens)
     await srv.start()
     return orch, srv, f"http://127.0.0.1:{srv.port}"

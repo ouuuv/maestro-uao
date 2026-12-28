@@ -42,7 +42,7 @@ def make_orch(store=None, *, max_active=None, persist_each=None) -> Orchestrator
     orch.register(
         quick_manifest(CAP, kind="agent", protocol="actor",
                        operations=[{"name": "put"}, {"name": "get"}]),
-        Vault,
+        Vault, shared=True,  # operator-shared agent; state stays tenant-bound
     )
     return orch
 
