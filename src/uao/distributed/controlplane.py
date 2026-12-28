@@ -621,6 +621,13 @@ class ControlPlane:
                 "next": rows[-1]["id"] if rows else after}
 
     def _metrics(self, q: Request) -> Any:
+        # A1378-H-006: these are global cross-tenant aggregates (task/node
+        # counts by status, outbox, member), so they require a platform
+        # admin -- tenant roles, node tokens and anonymous scrapers get
+        # 403/401. A dedicated metrics.read role is an owner decision.
+        p = self.principal(q)
+        if not p.is_platform_admin:
+            raise AuthError(403, "forbidden", "metrics require platform admin")
         lines = []
         m = dict(self.svc.metrics)
         m["fenced_rejections"] = self.svc.leases.fenced_rejections

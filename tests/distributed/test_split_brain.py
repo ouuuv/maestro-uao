@@ -77,7 +77,9 @@ def test_sigstop_owner_no_split_brain(tmp_path):
         # the resumed replica rejoins and gets a fair share again eventually
         wait_for(lambda: any(r["owner"] == victim for r in db.query("SELECT owner FROM cp_partitions")), 30,
                  msg="victim rejoins")
-        metrics = urllib.request.urlopen(pc.urls[victim] + "/metrics", timeout=5).read().decode()
+        req = urllib.request.Request(pc.urls[victim] + "/metrics",
+                                     headers={"Authorization": f"Bearer {pc.admin_token}"})
+        metrics = urllib.request.urlopen(req, timeout=5).read().decode()
         (tmp_path / "split_brain_metrics.txt").write_text(metrics + f"\ntakeover_seconds {takeover_s:.3f}\n")
         print(f"takeover after SIGSTOP: {takeover_s:.2f}s; decisions checked: {len(rows)}")
     finally:

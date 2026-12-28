@@ -263,7 +263,9 @@ def test_dual_silence_still_recovers_early_and_counts_metric(fast):
     assert w["tasks"][0]["attempts"] == 2
     total = 0.0
     for url in fast.urls:
-        body = urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()
+        req = urllib.request.Request(url + "/metrics",
+                                     headers={"Authorization": f"Bearer {fast.admin_token}"})
+        body = urllib.request.urlopen(req, timeout=5).read().decode()
         for line in body.splitlines():
             if line.startswith("uao_cp_early_recoveries"):
                 total += float(line.rsplit(" ", 1)[1])
