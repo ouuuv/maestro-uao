@@ -119,9 +119,9 @@ def test_migration_v3_upgrade_from_v2(dsn):
     _rewind_to_v2(db)
     assert current_version(db) == 2
     assert not {"created_by", "provenance"} & _artifact_columns(db)
-    # V4 (person registry) rides along idempotently on the way back up.
-    assert migrate(db, partitions=2) == [3, 4]
-    assert current_version(db) == 4
+    # V4 (person registry) and V5 (principal index) ride along idempotently.
+    assert migrate(db, partitions=2) == [3, 4, 5]
+    assert current_version(db) == 5
     assert {"created_by", "provenance"} <= _artifact_columns(db)
     assert migrate(db, partitions=2) == []
 

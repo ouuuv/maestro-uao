@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -26,6 +27,13 @@ RAW_UPLOAD_RE = re.compile(r"/v1/(?:artifacts|tasks/[^/]+/artifacts)")
 
 def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-JSON constant {name}")
+
+
+def _reject_overflow(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):  # e.g. 1e999: valid JSON syntax, non-finite value
+        raise ValueError("non-finite JSON number")
+    return value
 
 
 class HTTPError(Exception):
@@ -121,7 +129,7 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                     try:
                         # parse_constant rejects NaN/Infinity/-Infinity: not JSON, and storing
                         # them would break strict-JSON persistence (db.dumps allow_nan=False).
-                        body = json.loads(raw, parse_constant=_reject_constant)
+                        body = json.loads(raw, parse_constant=_reject_constant, parse_float=_reject_overflow)
                     except ValueError:
                         raise HTTPError(400, "invalid_json") from None
                 m = router.match(method, u.path)

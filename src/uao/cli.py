@@ -4,7 +4,8 @@
   uao serve [--fleet fleet.json] [--db uao.db] [--host H] [--port P]
   uao run PLAN.json [--fleet fleet.json] [--inputs '{...}']
   uao import PATH --actor NAME [--root DIR]
-  uao bench [--capabilities N] [--agents N] [--invocations N]
+  uao bench [--capabilities N] [--agents N] [--messages N] [--spread-invocations N]
+            [--repeats N] [--production-like]   (--invocations: deprecated alias for --messages)
 
 Distributed runtime (UAO-X05-002, ADR-0023)::
 
@@ -166,7 +167,14 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("bench")
     b.add_argument("--capabilities", type=int, default=1_000_000)
     b.add_argument("--agents", type=int, default=1_000_000)
-    b.add_argument("--invocations", type=int, default=200_000)
+    b.add_argument("--messages", type=int, default=None,
+                   help="virtual-agent messages (also caps workflow fan-out)")
+    b.add_argument("--invocations", type=int, default=None,
+                   help="deprecated alias for --messages, NOT spread invocations")
+    b.add_argument("--spread-invocations", type=int, default=20_000,
+                   help="invocations spread over registered capabilities")
+    b.add_argument("--repeats", type=int, default=1)
+    b.add_argument("--production-like", action="store_true")
     admin_cli.add_parsers(sub)
     args = ap.parse_args(argv)
     if args.cmd in admin_cli.HANDLERS:
@@ -194,8 +202,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if rep.blocking else 0
         if args.cmd == "bench":
             sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-            from scale import run_all  # type: ignore[import-not-found]
-            asyncio.run(run_all(args.capabilities, args.agents, args.invocations))
+            from scale import main as scale_main  # type: ignore[import-not-found]
+            bench_argv = ["--capabilities", str(args.capabilities), "--agents", str(args.agents),
+                          "--spread-invocations", str(args.spread_invocations),
+                          "--repeats", str(args.repeats)]
+            if args.messages is not None:
+                bench_argv += ["--messages", str(args.messages)]
+            if args.invocations is not None:
+                bench_argv += ["--invocations", str(args.invocations)]
+            if args.production_like:
+                bench_argv.append("--production-like")
+            scale_main(bench_argv)
             return 0
     except UAOError as e:
         print(json.dumps({"error": e.info().to_dict()}), file=sys.stderr)
