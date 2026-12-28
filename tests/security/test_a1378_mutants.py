@@ -212,12 +212,10 @@ GOOD_URLS = [
 def test_import_git_rejects_injecting_urls(tmp_path, url, monkeypatch):
     # Rejection must happen before any subprocess: if validation is removed,
     # this fails here instead of attempting a real clone of a hostile URL.
-    import uao.importer as importer_mod
-
     def forbidden_run(*args, **kwargs):
         raise AssertionError(f"git must not run for rejected URL {url!r}")
 
-    monkeypatch.setattr(importer_mod.subprocess, "run", forbidden_run)
+    monkeypatch.setattr("uao.importer.subprocess.run", forbidden_run)
     imp = Importer(Orchestrator().registry, tmp_path / "eco")
     with pytest.raises(UAOError) as e:
         imp.import_git(url, "v1.0", actor="dev")
@@ -234,8 +232,6 @@ def test_import_git_remote_clone_end_to_end(tmp_path, monkeypatch):
     """M14 happy path: clone argv is option-safe and the inspected tree is
     the checked-out revision. git itself is faked at the subprocess boundary
     (no network in tests); URL/revision validation above runs for real."""
-    import uao.importer as importer_mod
-
     head = "a" * 40
     calls = []
 
@@ -250,7 +246,7 @@ def test_import_git_remote_clone_end_to_end(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(argv, 0, head + "\n", "")
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-    monkeypatch.setattr(importer_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr("uao.importer.subprocess.run", fake_run)
     imp = Importer(Orchestrator().registry, tmp_path / "eco")
     url = "https://example.invalid/org/repo.git"
     rep = imp.import_git(url, "v1.0", actor="dev")
