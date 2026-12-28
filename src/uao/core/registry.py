@@ -41,6 +41,7 @@ import hashlib
 import heapq
 import itertools
 import os
+import stat
 import json
 import re
 import sys
@@ -284,30 +285,124 @@ def _file_sha256(path: str) -> str | None:
         return None
 
 
-def process_command_allowed(command: Any, entrypoint: dict[str, Any] | None = None) -> bool:
-    """Allow-list for process entrypoints (C-002/C-003), content-bound.
+def _pinned_target(command: Any, entrypoint: dict[str, Any] | None = None) -> tuple[int, str] | None:
+    """(argv index, pinned SHA-256) of the content-bound element, or None.
 
     Default: the platform Python interpreter (``{python}``) running a
-    script file whose SHA-256 is pinned in ``entrypoint.script_sha256``
-    -- no ``-c``/``-m`` free-form code, no shells, and a script edited
-    after approval no longer matches, so approval cannot be reused for
-    different content (TOCTOU). Operators may extend the list with exact
+    script file pinned in ``entrypoint.script_sha256`` -- no ``-c``/``-m``
+    free-form code, no shells. Operators may extend the list with exact
     argv[0] paths in ``UAO_PROCESS_COMMAND_ALLOWLIST``; those binaries
     must likewise be pinned via ``entrypoint.command_sha256``.
     """
     if not isinstance(command, list) or not command or not all(isinstance(c, str) for c in command):
-        return False
+        return None
     ep = entrypoint or {}
     extra = {p.strip() for p in os.environ.get("UAO_PROCESS_COMMAND_ALLOWLIST", "").split(",") if p.strip()}
     if command[0] in extra:
         pinned = ep.get("command_sha256")
-        return bool(pinned) and _file_sha256(command[0]) == pinned
+        return (0, pinned) if pinned else None
     if command[0] in ("{python}", sys.executable):
         if len(command) < 2 or command[1].startswith("-"):
-            return False
+            return None
         pinned = ep.get("script_sha256")
-        return bool(pinned) and _file_sha256(command[1]) == pinned
-    return False
+        return (1, pinned) if pinned else None
+    return None
+
+
+def process_command_allowed(command: Any, entrypoint: dict[str, Any] | None = None) -> bool:
+    """Allow-list for process entrypoints (C-002/C-003), content-bound.
+
+    A script edited after approval no longer matches its pinned digest,
+    so approval cannot be reused for different content. This is the
+    registration-time check; execution must use
+    :func:`pin_process_command`, which also closes the check-to-exec
+    window (A1378-M-013).
+    """
+    target = _pinned_target(command, entrypoint)
+    return target is not None and _file_sha256(command[target[0]]) == target[1]
+
+
+#: Size cap for pinned content (A1378-M-013): without it a swapped-in
+#: huge file is copied to disk in full before its digest can refuse it,
+#: on every invocation. Declared value, open to objection; a legit
+#: script/binary above it must be split or the cap raised deliberately.
+MAX_PINNED_BYTES = 256 * 1024 * 1024
+
+
+def pin_process_command(command: Any, entrypoint: dict[str, Any] | None,
+                        dest_dir: str) -> list[str] | None:
+    """Verify the pinned content and copy *those exact bytes* for exec.
+
+    A1378-M-013: hashing the path and later binding/executing the same
+    path left a window where replacing the file (in place, same inode,
+    so even a bind mount follows the new bytes) ran unapproved content.
+    Here the file is opened once, hashed and copied in a single pass
+    into ``dest_dir`` (caller-owned, private), and the returned command
+    names the copy -- the bytes executed are the bytes whose digest
+    matched the pin, whatever happens to the original path afterwards.
+    A hybrid produced by mutating the file mid-copy fails the digest.
+
+    Returns None when the command is not allow-listed/content-pinned or
+    the content does not match. Declared limits: the interpreter itself
+    (``{python}``) is platform-trusted, not pinned; sibling files are
+    not pinned either -- the copy runs from a private directory, so a
+    sibling module that shadowed stdlib/site-packages is silently
+    replaced by the installed one (declared breaking, not fail-closed),
+    and a binary reading data relative to argv[0]/``$ORIGIN`` no longer
+    finds it. A writer with the server's own uid can still reach the
+    private copy; that actor already owns the server.
+    """
+    target = _pinned_target(command, entrypoint)
+    if target is None:
+        return None
+    index, pinned = target
+    src = command[index]
+    try:
+        # O_NONBLOCK: opening a FIFO O_RDONLY blocks until a writer
+        # appears; the regular-file check must get to run (and refuse).
+        fd = os.open(src, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    dest = os.path.join(dest_dir, os.path.basename(src) or "pinned")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PINNED_BYTES:
+            return None
+        h = hashlib.sha256()
+        copied = 0
+        out_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+        try:
+            os.fchmod(out_fd, 0o700)  # umask must not strip the copy bare
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                copied += len(chunk)
+                if copied > MAX_PINNED_BYTES:  # grew past the cap mid-copy
+                    raise OSError("pinned content exceeds size cap")
+                h.update(chunk)
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(out_fd, view):]
+        finally:
+            os.close(out_fd)
+    except OSError:
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        return None
+    finally:
+        os.close(fd)
+    if h.hexdigest() != pinned:
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        return None
+    rewritten = list(command)
+    rewritten[index] = dest
+    return rewritten
 
 
 class CapabilityRegistry:
