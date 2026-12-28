@@ -49,7 +49,7 @@ class MCPStdioConnector(Connector):
             # spawn, so a script edited after approval is refused), same
             # operator pass_env allow-list, same bwrap-or-refuse isolation.
             from ..core.registry import process_command_allowed
-            from .process import _isolate, operator_pass_env
+            from .process import _isolate, operator_pass_env, tmpfs_bytes_for_limits
             if not process_command_allowed(raw_cmd, ep):
                 raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                "MCP entrypoint.command is not allow-listed/content-pinned",
@@ -57,7 +57,8 @@ class MCPStdioConnector(Connector):
             cmd = [sys.executable if c == "{python}" else c for c in raw_cmd]
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
             env.update(operator_pass_env(ep))
-            exec_cmd = _isolate(cmd, env)
+            exec_cmd = _isolate(cmd, env, tmpfs_bytes=tmpfs_bytes_for_limits(
+                self.manifest.resource_limits))
             self._proc = await asyncio.create_subprocess_exec(
                 *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=env, limit=16 * 1024 * 1024)

@@ -149,13 +149,54 @@ class SecretResolver:
                        code="credential_ref_invalid", retryable=False)
 
 
-_REDACT = re.compile(r"(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|Bearer\s+[A-Za-z0-9._\-]+|"
-                     r"AKIA[0-9A-Z]{16}|(?i:(?:api[_-]?key|token|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+)")
+# A1378-H-014: redaction patterns. Heuristic by design (declared limit):
+# a bare opaque value with no known shape and no naming context cannot
+# be told from ordinary text. Order matters -- structured shapes first,
+# then header lines, then key=value assignments -- and the assignment
+# pattern refuses to re-consume an existing [REDACTED] marker so the
+# header name survives for diagnosis.
+_REDACT_PEM = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----"
+    r".*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|\Z)", re.S | re.I)
+_REDACT_HEADER = re.compile(
+    r"(?i)\b((?:set-)?cookie|authorization)([ \t]*:)[^\r\n]*")
+# Password may itself contain "@": match greedily to the last "@" that
+# is still followed by a host, so p@ss@host redacts whole while a URL
+# with only a port (host:8443/path) or an "@" in the path does not.
+_REDACT_DSN = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@:]*:[^\s/]*@"
+    r"(?=[A-Za-z0-9.\-]+(?::\d+)?(?:[/?#\s]|$))")
+_REDACT_SHAPES = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
+    r"Bearer\s+[A-Za-z0-9._\-]+|Basic\s+[A-Za-z0-9+/]{8,}={0,2}|"
+    r"AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]+)")
+# The _ref suffix requires its separator: "secretref:llm" is a
+# reference scheme, not an assignment of a secret value.
+_REDACT_ASSIGN = re.compile(
+    r"(?i:(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
+    r"passwd|pwd|secret[_-]?access[_-]?key|secret|credential|"
+    r"private[_-]?key|authorization|cookie|session(?:[_-]?id)?)"
+    r"(?:[_-]ref)?[\"']?\s*[:=]\s*)"
+    r"(?!\[REDACTED\])(?:\"[^\"]*(?:\"|$)|'[^']*(?:'|$)|[^\s\"',}]+)")
 
 
 def redact(text: str) -> str:
-    """Strip anything that looks like a credential from a message."""
-    return _REDACT.sub("[REDACTED]", text)
+    """Strip anything that looks like a credential from a message.
+
+    Covers PEM private-key blocks (including a truncated block whose
+    END line was cut from a snippet), DSN/URL userinfo passwords (the
+    scheme and host stay for diagnosis), Cookie/Set-Cookie and
+    Authorization header values, known token shapes, and
+    ``name=value`` assignments for secret-named keys -- including
+    ``*_ref`` names, whose free-text value cannot be told from the
+    secret itself (structural dict redaction keeps a genuine
+    reference such as ``vault://prod/key``).
+    """
+    text = _REDACT_PEM.sub("[REDACTED]", text)
+    text = _REDACT_HEADER.sub(r"\1\2 [REDACTED]", text)
+    text = _REDACT_DSN.sub(r"\1[REDACTED]@", text)
+    text = _REDACT_SHAPES.sub("[REDACTED]", text)
+    return _REDACT_ASSIGN.sub("[REDACTED]", text)
 
 
 PROTOCOLS: dict[str, type[Connector]] = {}

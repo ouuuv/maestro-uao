@@ -11,6 +11,7 @@ import base64
 import binascii
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -323,12 +324,56 @@ def model_chat_secondary(ctx: TaskContext) -> Any:
 
 
 # ---------------------------------------------------------------- isolated execution of untrusted code
-def sandbox_command(argv: list[str]) -> list[str]:
-    """Build an isolation wrapper: no network, read-only system, private /tmp, no host home. Fail closed."""
+#: Caller-declared sandbox memory is capped (A1378-H-008): the task input
+#: names ``memory_mb``, so without a ceiling the caller could inflate
+#: both RLIMIT_AS and the tmpfs bound tied to it without limit. The
+#: operator may lower/raise the ceiling via UAO_SANDBOX_MAX_MEMORY_MB.
+MAX_SANDBOX_MEMORY_MB = 4096
+_DEFAULT_SANDBOX_MEMORY_MB = 256
+
+
+def _sandbox_memory_bytes(raw: Any) -> int:
+    """Validated, capped sandbox memory budget in bytes.
+
+    Malformed values fail closed with a handler error instead of an
+    uncaught conversion crash or a silently widened bound.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+            or not math.isfinite(raw) or raw <= 0:
+        raise HandlerError("memory_mb must be a positive number",
+                           category="permanent", retryable=False)
+    cap = MAX_SANDBOX_MEMORY_MB
+    env_cap = os.environ.get("UAO_SANDBOX_MAX_MEMORY_MB", "")
+    if env_cap:
+        try:
+            parsed = int(env_cap)
+        except ValueError:
+            parsed = 0
+        if parsed <= 0:  # operator typo must not silently widen the cap
+            raise HandlerError("UAO_SANDBOX_MAX_MEMORY_MB is not a positive integer",
+                               category="permanent", retryable=False)
+        cap = parsed
+    return int(min(raw, cap) * 1024 * 1024)
+
+
+def sandbox_command(argv: list[str],
+                    tmpfs_bytes: int = _DEFAULT_SANDBOX_MEMORY_MB * 1024 * 1024) -> list[str]:
+    """Build an isolation wrapper: no network, read-only system, private /tmp, no host home. Fail closed.
+
+    ``--size`` bounds the tmpfs to the memory budget (A1378-H-008):
+    RLIMIT_AS does not touch tmpfs pages, so an unbounded tmpfs let
+    sandboxed code write host RAM far beyond ``memory_mb``.
+    """
+    if isinstance(tmpfs_bytes, bool) or not isinstance(tmpfs_bytes, int) \
+            or tmpfs_bytes <= 0:
+        raise HandlerError("tmpfs size bound must be a positive byte count",
+                           category="permanent", retryable=False)
     bwrap = shutil.which("bwrap")
     if bwrap:
         cmd = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-               "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+               "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev",
+               "--size", str(tmpfs_bytes), "--tmpfs", "/dev/shm",
+               "--size", str(tmpfs_bytes), "--tmpfs", "/tmp",
                "--chdir", "/tmp", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin"]
         for d in ("/bin", "/lib", "/lib64", "/sbin"):
             if os.path.islink(d):
@@ -337,6 +382,12 @@ def sandbox_command(argv: list[str]) -> list[str]:
                 cmd += ["--ro-bind", d, d]
         if os.path.isdir("/etc/alternatives"):
             cmd += ["--ro-bind", "/etc/alternatives", "/etc/alternatives"]
+        # Last, after every bind: the bwrap root and /dev are writable
+        # tmpfs mounts themselves, so bounding /tmp alone is bypassed
+        # by writing to / or /dev (A1378-H-008). /tmp and /dev/shm
+        # submounts stay writable within their bounds (aggregate
+        # tmpfs <= 2x the memory budget).
+        cmd += ["--remount-ro", "/dev", "--remount-ro", "/"]
         return cmd + ["--"] + argv
     # No unshare fallback (C-006): it shares the host filesystem and
     # environment, so it is not isolation for untrusted code. Fail closed.
@@ -348,8 +399,15 @@ def sandbox(ctx: TaskContext) -> Any:
     argv = ctx.input.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise HandlerError("argv must be a non-empty list of strings", category="permanent", retryable=False)
-    timeout = min(60.0, float(ctx.input.get("timeout_s", 10)))
-    mem = int(ctx.input.get("memory_mb", 256)) * 1024 * 1024
+    try:
+        timeout = min(60.0, float(ctx.input.get("timeout_s", 10)))
+    except (TypeError, ValueError):
+        raise HandlerError("timeout_s must be a number",
+                           category="permanent", retryable=False) from None
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise HandlerError("timeout_s must be positive",
+                           category="permanent", retryable=False)
+    mem = _sandbox_memory_bytes(ctx.input.get("memory_mb", _DEFAULT_SANDBOX_MEMORY_MB))
 
     # rlimits are applied by a single-threaded wrapper process inside the
     # sandbox, not preexec_fn (deadlock risk between fork and exec in a
@@ -362,7 +420,7 @@ def sandbox(ctx: TaskContext) -> Any:
                            category="security", retryable=False)
     wrapped = _wrap_limits(python, {"as": mem, "cpu": int(timeout) + 1,
                                      "fsize": 16 * 1024 * 1024}, argv)
-    cmd = sandbox_command(wrapped)
+    cmd = sandbox_command(wrapped, tmpfs_bytes=mem)
     try:
         p = subprocess.run(cmd, input=(ctx.input.get("stdin") or "").encode(), capture_output=True, timeout=timeout,
                            env={"PATH": "/usr/bin:/bin"})

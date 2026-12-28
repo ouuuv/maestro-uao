@@ -1160,6 +1160,9 @@ class APIServer:
                          "scope": required}, "application/json", {}
         try:
             if parts == ["metrics"]:
+                # A1378-H-013: ring eviction is a declared metric, not silent
+                o.metrics.set("events_dropped", float(o.events.dropped))
+                o.metrics.set("events_dedup_evicted", float(o.events.dedup_evicted))
                 return 200, o.metrics.prometheus(), "text/plain; version=0.0.4", {}
             if parts == ["stats"]:
                 st = o.stats()

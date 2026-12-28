@@ -1040,5 +1040,8 @@ class Orchestrator:
     def stats(self) -> dict[str, Any]:
         return {"capabilities": len(self.registry), "by_state": self.registry.count_by_state(),
                 "pool": self.pool.stats(), "inflight": self._global.inflight, "queued": self._global.waiting,
-                "workflows": len(self._runs), "events": self.events.seq, "idempotency_entries": len(self.idem),
+                "workflows": len(self._runs), "events": self.events.seq,
+                "events_dropped": self.events.dropped,
+                "events_dedup_evicted": self.events.dedup_evicted,
+                "idempotency_entries": len(self.idem),
                 "pending_approvals": len(self.policy.approvals("PENDING"))}

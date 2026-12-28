@@ -75,6 +75,9 @@ class EventLog:
 
     def __init__(self, retention: int = 100_000, sink: Callable[[Event], None] | None = None,
                  hmac_key: bytes | str | None = None):
+        if isinstance(retention, bool) or not isinstance(retention, int) \
+                or retention < 0:
+            raise ValueError("retention must be a non-negative integer")
         key = hmac_key if hmac_key is not None else os.environ.get("UAO_EVENT_HMAC_KEY", "")
         self._hmac_key = key.encode() if isinstance(key, str) else (key or None)
         self._ring: deque[Event] = deque(maxlen=retention)
@@ -85,10 +88,31 @@ class EventLog:
         self._wild: list[Subscriber] = []
         self._dedup: dict[str, None] = {}
         self._dedup_max = retention
+        # A1378-H-013: eviction from the bounded ring (and from the dedup
+        # window, which is exactly the retention window) is counted and
+        # declared instead of silent. Retention policy itself is
+        # unchanged; HMAC/anchoring remain owner decisions (H-011/H-012).
+        self._dropped = 0
+        self._dedup_evicted = 0
+        self._drop_warned = False
 
     @property
     def seq(self) -> int:
         return self._seq
+
+    @property
+    def dropped(self) -> int:
+        """Events evicted from the in-memory ring by retention."""
+        return self._dropped
+
+    @property
+    def dedup_evicted(self) -> int:
+        """Event ids evicted from the dedup window by retention.
+
+        After eviction the same id is accepted again: the idempotency
+        window is exactly the retention window.
+        """
+        return self._dedup_evicted
 
     def subscribe(self, fn: Subscriber, *types: str) -> Callable[[], None]:
         targets = [self._subs.setdefault(t, []) for t in types] if types else [self._wild]
@@ -110,10 +134,19 @@ class EventLog:
         ev.hash_alg = "hmac-sha256" if self._hmac_key else "sha256"
         ev.hash = ev.compute_hash(self._hmac_key)
         self._last_hash = ev.hash
+        if self._ring.maxlen is not None and len(self._ring) >= self._ring.maxlen:
+            # this append evicts the oldest retained event (or, at
+            # retention=0, the event itself): count it, never silent
+            self._dropped += 1
+            if not self._drop_warned:
+                self._drop_warned = True
+                log.warning("event ring retention reached; oldest events "
+                            "are being evicted (see events_dropped counter)")
         self._ring.append(ev)
         self._dedup[ev.id] = None
         if len(self._dedup) > self._dedup_max:
             self._dedup.pop(next(iter(self._dedup)))
+            self._dedup_evicted += 1
         if self._sink is not None:
             self._sink(ev)
         self._dispatch(ev)

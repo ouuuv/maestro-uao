@@ -12,6 +12,17 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Sandbox tmpfs is size-bound; sandbox root is read-only
+  (A1378-H-008).** The bwrap `/tmp` and `/dev/shm` tmpfs mounts are
+  bounded by the declared `memory_mb` (256 MiB default when
+  undeclared), and `/` and `/dev` are remounted read-only, so
+  sandboxed code can no longer write host RAM beyond its memory
+  budget. Distributed `sandbox.exec` memory is validated and capped
+  at 4096 MiB (`UAO_SANDBOX_MAX_MEMORY_MB` adjusts the cap);
+  malformed `memory_mb`/`timeout_s` are handler errors. Workloads
+  writing more than the budget to `/tmp`, or writing to `/` or
+  `/dev` at all, now fail.
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the

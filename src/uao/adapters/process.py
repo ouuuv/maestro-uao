@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -27,6 +28,33 @@ from typing import Any
 from ..core.limit_bootstrap import wrap as _wrap_limits
 from ..core.types import ErrorCategory, InvocationContext, UAOError
 from .base import Connector, redact, register_protocol
+
+#: tmpfs bound for the sandbox ``/tmp`` when the manifest declares no
+#: ``memory_mb`` (A1378-H-008). RLIMIT_AS does not touch tmpfs pages, so
+#: an unbounded ``--tmpfs /tmp`` let a sandboxed process write host RAM
+#: far beyond its memory budget. The bound is the declared budget when
+#: present, this finite default otherwise -- never unbounded.
+DEFAULT_TMPFS_BYTES = 256 * 1024 * 1024
+
+
+def tmpfs_bytes_for_limits(limits: dict[str, Any] | None) -> int:
+    """Sandbox tmpfs size bound tied to the declared ``memory_mb``.
+
+    A malformed budget fails closed instead of silently widening or
+    dropping the bound: the manifest is registrar-written, so a
+    non-numeric, boolean, non-finite or non-positive value is refused.
+    """
+    lim = limits or {}
+    if "memory_mb" not in lim:
+        return DEFAULT_TMPFS_BYTES
+    mb = lim["memory_mb"]
+    if isinstance(mb, bool) or not isinstance(mb, (int, float)) \
+            or not math.isfinite(mb) or mb <= 0:
+        raise UAOError(ErrorCategory.INVALID_INPUT,
+                       "resource_limits.memory_mb must be a positive number",
+                       code="resource_limit_invalid", retryable=False)
+    return max(1, int(mb * 1024 * 1024))
+
 
 @register_protocol
 class ProcessConnector(Connector):
@@ -46,7 +74,7 @@ class ProcessConnector(Connector):
             cpu = int(lim["cpu_seconds"])
             spec["cpu"] = [cpu, cpu + 1]
         if "memory_mb" in lim:
-            spec["as"] = int(lim["memory_mb"]) * 1024 * 1024
+            spec["as"] = tmpfs_bytes_for_limits(lim)  # validates; same budget
             spec["as_best_effort"] = True
         return spec
 
@@ -70,7 +98,8 @@ class ProcessConnector(Connector):
         with tempfile.TemporaryDirectory(prefix="uao-proc-") as wd:
             spec = self._limit_spec()
             wrapped = _wrap_limits(sys.executable, spec, cmd) if spec else cmd
-            exec_cmd = _isolate(wrapped, env, bind_cmd=[sys.executable, *cmd[:2]])
+            exec_cmd = _isolate(wrapped, env, bind_cmd=[sys.executable, *cmd[:2]],
+                                tmpfs_bytes=tmpfs_bytes_for_limits(self._limits()))
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -220,17 +249,27 @@ def operator_pass_env(ep: dict[str, Any]) -> dict[str, str]:
 _BWRAP_USABLE: bool | None = None
 
 
-def _bwrap_layout() -> list[str]:
+def _bwrap_layout(tmpfs_bytes: int = DEFAULT_TMPFS_BYTES) -> list[str]:
     """Rootfs layout shared by the usability probe and ``_isolate``.
 
     On merged-usr systems /bin, /lib, /lib64 and /sbin are symlinks into
     /usr; a probe that binds only /usr and execs /bin/true fails there
     even though isolation would work, pushing operators toward the
     trusted-host-exec override. Probe and isolate must build the same
-    rootfs, so both take it from here.
+    rootfs, so both take it from here. ``--size`` bounds the tmpfs
+    (A1378-H-008) and must immediately precede ``--tmpfs``.
     """
+    if isinstance(tmpfs_bytes, bool) or not isinstance(tmpfs_bytes, int) \
+            or tmpfs_bytes <= 0:
+        raise UAOError(ErrorCategory.INVALID_INPUT,
+                       "tmpfs size bound must be a positive byte count",
+                       code="resource_limit_invalid", retryable=False)
+    # /dev/shm gets the same bound: unbounded it is the same host-RAM
+    # write as /tmp under another name (aggregate tmpfs <= 2x budget).
     args = ["--unshare-all", "--ro-bind", "/usr", "/usr",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+            "--proc", "/proc", "--dev", "/dev",
+            "--size", str(tmpfs_bytes), "--tmpfs", "/dev/shm",
+            "--size", str(tmpfs_bytes), "--tmpfs", "/tmp"]
     for d in ("/bin", "/lib", "/lib64", "/sbin"):
         if os.path.islink(d):
             args += ["--symlink", os.readlink(d), d]
@@ -241,13 +280,22 @@ def _bwrap_layout() -> list[str]:
     return args
 
 
+#: Applied last, after every bind (binds may need mountpoints created
+#: under ``/``): the bwrap root and ``/dev`` are themselves writable
+#: tmpfs mounts, so without this the size bound on /tmp is bypassed by
+#: writing to ``/`` or ``/dev`` directly (A1378-H-008). Submounts
+#: (/tmp, /dev/shm) stay writable within their bounds.
+_BWRAP_REMOUNT_RO = ["--remount-ro", "/dev", "--remount-ro", "/"]
+
+
 def _bwrap_usable(bwrap: str) -> bool:
     global _BWRAP_USABLE
     if _BWRAP_USABLE is None:
         true = "/usr/bin/true" if os.path.exists("/usr/bin/true") else "/bin/true"
         try:
             _BWRAP_USABLE = subprocess.run(
-                [bwrap, *_bwrap_layout(), "--clearenv", "--", true],
+                [bwrap, *_bwrap_layout(), "--clearenv", *_BWRAP_REMOUNT_RO,
+                 "--", true],
                 capture_output=True, timeout=10).returncode == 0
         except Exception as e:  # probe failure = isolation unavailable; never silent
             logging.getLogger("uao.process").warning(
@@ -256,7 +304,8 @@ def _bwrap_usable(bwrap: str) -> bool:
     return _BWRAP_USABLE
 
 
-def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = None) -> list[str]:
+def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = None,
+             tmpfs_bytes: int = DEFAULT_TMPFS_BYTES) -> list[str]:
     """Wrap in bwrap (no network, read-only /usr, private /tmp, cleared env).
 
     Without bwrap the process would run on the host with full filesystem
@@ -276,7 +325,7 @@ def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = N
                        "(set UAO_PROCESS_TRUSTED_HOST_EXEC=1 only for trusted code)",
                        code="isolation_unavailable", retryable=False)
     wrapped = [bwrap, "--die-with-parent", "--new-session",
-               "--cap-drop", "ALL", *_bwrap_layout(),
+               "--cap-drop", "ALL", *_bwrap_layout(tmpfs_bytes),
                "--chdir", "/tmp", "--clearenv"]
     for k, v in env.items():
         wrapped += ["--setenv", k, v]
@@ -303,7 +352,7 @@ def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = N
     if not env_bin.startswith(("/usr/", "/bin/")):
         # Outside the bound layout: bind the resolved binary itself.
         wrapped += ["--ro-bind", env_bin, env_bin]
-    return wrapped + ["--", env_bin, "-u", "PWD"] + cmd
+    return wrapped + _BWRAP_REMOUNT_RO + ["--", env_bin, "-u", "PWD"] + cmd
 
 
 def _find_env(candidates=None) -> str | None:
