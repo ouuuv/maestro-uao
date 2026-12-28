@@ -92,8 +92,11 @@ asyncio.run(main())
 uao validate docs/architecture-package/templates/capability-manifest.example.yaml
 PYTHONPATH=examples uao run examples/plan.json --fleet examples/fleet.json --inputs '{"text":"hello maestro"}'
 # token:actor:tenant:scope+scope -- the token binds actor, tenant AND role scopes;
-# a body tenant naming another tenant is 403, a missing scope is 403 (ADR-0032)
-UAO_API_TOKENS="change-me:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read" uao serve --fleet examples/fleet.json --db uao.db --port 8700
+# a body tenant naming another tenant is 403, a missing scope is 403 (ADR-0032).
+# Replace <generate-a-random-token> with a fresh random secret (e.g.
+# `openssl rand -hex 32`) -- never deploy an example token -- and grant
+# each client only the scopes it needs (an invoke-only client: read+invoke).
+UAO_API_TOKENS="<generate-a-random-token>:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read" uao serve --fleet examples/fleet.json --db uao.db --port 8700
 uao import ./some-tool --actor alice          # quarantine + scan, never auto-activates
 uao bench --capabilities 1000000 --agents 1000000 --invocations 200000
 ```

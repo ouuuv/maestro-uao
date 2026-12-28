@@ -12,12 +12,16 @@ import http.client
 import ipaddress
 import ssl
 import json
+import logging
+import math
 import socket
 import urllib.parse
 from typing import Any
 
 from ..core.types import ErrorCategory, InvocationContext, UAOError, Usage, new_id
 from .base import Connector, Result, redact, register_protocol
+
+log = logging.getLogger("uao.adapters.http")
 
 _METADATA_HOSTS = {"metadata.google.internal", "169.254.169.254", "fd00:ec2::254",
                    "100.100.100.200"}
@@ -348,8 +352,13 @@ class _HTTPBase(Connector):
                 raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                f"redirect (HTTP {status}) refused (SSRF guard)", retryable=False)
             if status >= 400:
-                snippet = redact(raw[:500].decode(errors="replace"))
-                raise UAOError(_category_for_status(status), f"HTTP {status}: {snippet}",
+                # A1378-M-019: the remote body is untrusted and may carry
+                # the far side's internals or echoed credentials; it goes
+                # to the operator log (redacted), never into safe_message.
+                log.warning("remote endpoint returned HTTP %s: %s", status,
+                            redact(raw[:500].decode(errors="replace")))
+                raise UAOError(_category_for_status(status),
+                               f"HTTP {status} from remote endpoint",
                                code=f"http_{status}")
             if len(raw) > max_out:
                 raise UAOError(ErrorCategory.OUTPUT_INVALID, "response too large", retryable=False)
@@ -417,13 +426,28 @@ class OpenAIChatConnector(_HTTPBase):
         try:
             choice = resp["choices"][0]
             text = choice["message"].get("content") or ""
-        except (KeyError, IndexError, TypeError):
+            u = resp.get("usage") or {}
+            pricing = self.manifest.cost or {}
+
+            def _tokens(value: Any) -> int:
+                # Remote counts are untrusted: no bool, no negative, no
+                # absurd magnitude (cost must stay finite downstream).
+                if isinstance(value, bool) or not isinstance(value, int) \
+                        or not 0 <= value <= 10**12:
+                    raise ValueError("invalid usage count")
+                return value
+
+            usage = Usage(tokens_in=_tokens(u.get("prompt_tokens", 0)),
+                          tokens_out=_tokens(u.get("completion_tokens", 0)))
+            usage.cost = (usage.tokens_in * float(pricing.get("per_1k_in", 0)) +
+                          usage.tokens_out * float(pricing.get("per_1k_out", 0))) / 1000
+            if not math.isfinite(usage.cost):
+                raise ValueError("non-finite cost")
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError,
+                OverflowError):
+            # A1378-M-019: a malformed remote field (e.g. usage counts as
+            # strings) must not echo its value via a conversion exception.
             raise UAOError(ErrorCategory.OUTPUT_INVALID, "unexpected model response shape", retryable=False) from None
-        u = resp.get("usage") or {}
-        pricing = self.manifest.cost or {}
-        usage = Usage(tokens_in=int(u.get("prompt_tokens", 0)), tokens_out=int(u.get("completion_tokens", 0)))
-        usage.cost = (usage.tokens_in * float(pricing.get("per_1k_in", 0)) +
-                      usage.tokens_out * float(pricing.get("per_1k_out", 0))) / 1000
         return Result({"text": text, "model": resp.get("model"), "finish_reason": choice.get("finish_reason")},
                       usage)
 
@@ -439,10 +463,15 @@ class A2AConnector(_HTTPBase):
                                    {"jsonrpc": "2.0", "id": new_id(), "method": method, "params": params},
                                    timeout)
         if isinstance(resp, dict) and resp.get("error"):
-            err = resp["error"]
-            raise UAOError(ErrorCategory.PERMANENT_FAILURE if err.get("code", 0) != -32603
+            err = resp["error"] if isinstance(resp["error"], dict) else {}
+            code = err.get("code")
+            # A1378-M-019: remote message text to the operator log only.
+            log.warning("A2A remote error %r: %s", code,
+                        redact(str(err.get("message"))[:500]))
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE if code != -32603
                            else ErrorCategory.TRANSIENT_UNAVAILABLE,
-                           redact(f"A2A error {err.get('code')}: {err.get('message')}"))
+                           f"A2A error {code}" if isinstance(code, int)
+                           and not isinstance(code, bool) else "A2A error")
         return resp.get("result") if isinstance(resp, dict) else resp
 
     async def discover(self) -> dict[str, Any]:
