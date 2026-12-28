@@ -12,6 +12,20 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Supply-chain license/SBOM scope is the project's declared dependencies**
+  (A1378-M-023). `tools/supply_chain.py licenses|sbom` previously judged
+  every distribution sharing the host environment, so an unrelated host
+  package could fail the project's gate (and pollute its SBOM). The default
+  scope is now pyproject runtime/extras/build-system plus the hash-pinned
+  `tools/*requirements*.txt` tooling names, with transitive closure for the
+  extras actually requested; declared-but-not-installed names are reported
+  as `not-installed` (failing only under `--require-declared`), a run
+  judging zero distributions fails, and `--all` explicitly restores the
+  whole-environment audit. SBOM components therefore shrink to project
+  dependencies and gain a `uao:declared-not-installed` property. CI's
+  supply-chain job installs `.[dev,postgres]` only, so tooling/build names
+  are judged only where installed until the owner adds them to that job.
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the
