@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import random
 import re
@@ -22,6 +24,44 @@ RAW_TYPE = "application/octet-stream"
 # Artifact upload routes (ADR-0029) take a raw body; a wrong Content-Type there must reach the handler
 # (which answers 415 after authentication), not be JSON-parsed into a 400 or an empty upload.
 RAW_UPLOAD_RE = re.compile(r"/v1/(?:artifacts|tasks/[^/]+/artifacts)")
+
+# A1378-H-010: bounds on the request-read phase and on concurrent connections.
+# Defaults are operator-tunable via environment; invalid values refuse startup
+# (fail closed) instead of silently disabling the bound.
+DEFAULT_REQUEST_TIMEOUT_S = 30.0
+DEFAULT_MAX_CONNECTIONS = 256
+
+
+def _limit_from_env(name: str, raw: str | None, default: float, *, integer: bool,
+                    lo: float, hi: float) -> float:
+    if raw is None:
+        value: float = default
+    else:
+        try:
+            value = int(raw) if integer else float(raw)
+        except ValueError:
+            raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    if isinstance(value, bool) or not math.isfinite(value) or not lo < value <= hi:
+        raise ValueError(f"{name} must be in ({lo}, {hi}], got {value!r}")
+    return int(value) if integer else float(value)
+
+
+def _request_timeout(value: float | None) -> float:
+    if value is None:
+        return _limit_from_env("UAO_HTTP_REQUEST_TIMEOUT_S",
+                               os.environ.get("UAO_HTTP_REQUEST_TIMEOUT_S"),
+                               DEFAULT_REQUEST_TIMEOUT_S, integer=False, lo=0, hi=3600)
+    return _limit_from_env("request_timeout", str(value), DEFAULT_REQUEST_TIMEOUT_S,
+                           integer=False, lo=0, hi=3600)
+
+
+def _max_connections(value: int | None) -> int:
+    if value is None:
+        return int(_limit_from_env("UAO_HTTP_MAX_CONNECTIONS",
+                                   os.environ.get("UAO_HTTP_MAX_CONNECTIONS"),
+                                   DEFAULT_MAX_CONNECTIONS, integer=True, lo=0, hi=100_000))
+    return int(_limit_from_env("max_connections", str(value), DEFAULT_MAX_CONNECTIONS,
+                               integer=True, lo=0, hi=100_000))
 
 
 def _reject_constant(name: str) -> Any:
@@ -79,11 +119,50 @@ class Raw:
 
 
 def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exception], tuple[int, dict]] | None = None,
-                tls: dict | None = None, access_log: Callable[[str], None] | None = None) -> ThreadingHTTPServer:
+                tls: dict | None = None, access_log: Callable[[str], None] | None = None,
+                request_timeout: float | None = None,
+                max_connections: int | None = None) -> ThreadingHTTPServer:
+    read_deadline_s = _request_timeout(request_timeout)
+    connection_cap = _max_connections(max_connections)
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "uao"
         sys_version = ""
+        # socketserver applies this as the socket timeout: an idle recv/send
+        # (including a stalled response write) cannot block forever.
+        timeout = read_deadline_s
+        _deadline_timer: threading.Timer | None = None
+
+        def _arm_read_deadline(self) -> None:
+            # Total deadline for reading one request (head + body). A socket
+            # timeout alone is per-recv, so a client trickling a byte inside
+            # each idle window would hold the thread indefinitely (slowloris);
+            # the watchdog shuts the socket down at the deadline regardless.
+            self._disarm_read_deadline()
+            timer = threading.Timer(read_deadline_s, self._expire_read_deadline)
+            timer.daemon = True
+            self._deadline_timer = timer
+            timer.start()
+
+        def _disarm_read_deadline(self) -> None:
+            if self._deadline_timer is not None:
+                self._deadline_timer.cancel()
+                self._deadline_timer = None
+
+        def _expire_read_deadline(self) -> None:
+            self.close_connection = True
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already gone; the read side observes EOF either way
+
+        def handle_one_request(self) -> None:
+            self._arm_read_deadline()
+            try:
+                super().handle_one_request()
+            finally:
+                self._disarm_read_deadline()
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
             if access_log:
@@ -109,13 +188,35 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
         def _handle(self, method: str) -> None:
             try:
                 u = urlsplit(self.path)
-                length = int(self.headers.get("Content-Length") or 0)
+                # Framing must be unambiguous: chunked bodies are not decoded
+                # here, and conflicting Content-Length values are a request-
+                # smuggling primitive on a keep-alive stream. Reject both.
+                lengths = self.headers.get_all("Content-Length") or []
+                if self.headers.get("Transfer-Encoding") is not None or len(set(lengths)) > 1:
+                    self.close_connection = True
+                    raise HTTPError(400, "ambiguous_framing")
+                try:
+                    length = int(lengths[0]) if lengths else 0
+                except ValueError:
+                    self.close_connection = True
+                    raise HTTPError(400, "invalid_content_length") from None
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 is_raw = ctype == RAW_TYPE
                 is_raw_upload = method == "POST" and RAW_UPLOAD_RE.fullmatch(u.path) is not None
                 if length < 0 or length > (MAX_RAW_BODY if (is_raw or is_raw_upload) else MAX_BODY):
+                    self.close_connection = True  # body stays unread; stream cannot resync
                     raise HTTPError(413, "payload_too_large")
                 raw = self.rfile.read(length) if length else b""
+                if len(raw) < length:
+                    # Peer vanished or the read deadline fired mid-body: never
+                    # dispatch a truncated request (a short raw upload is not
+                    # the artifact the Content-Length promised), and do not
+                    # keep-alive a desynchronised stream.
+                    self.close_connection = True
+                    raise HTTPError(400, "incomplete_body")
+                # Request fully read: handler execution (e.g. a 30s lease
+                # long-poll) is not bounded by the read deadline.
+                self._disarm_read_deadline()
                 body = None
                 if raw and not is_raw and not is_raw_upload:
                     try:
@@ -142,10 +243,18 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                 status = 200
                 if isinstance(out, tuple):
                     status, out = out
-                self._send(status, out)
+                try:
+                    self._send(status, out)
+                except Exception:
+                    self.close_connection = True  # peer gone / write stalled past socket timeout
             except HTTPError as e:
-                self._send(e.status, {"error": e.code, "message": e.message})
+                self._disarm_read_deadline()
+                try:
+                    self._send(e.status, {"error": e.code, "message": e.message})
+                except Exception:
+                    self.close_connection = True  # peer already gone (e.g. deadline)
             except Exception as e:  # mapped by the application
+                self._disarm_read_deadline()
                 if on_error:
                     status, payload = on_error(e)
                 else:
@@ -171,6 +280,40 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
         daemon_threads = True
         allow_reuse_address = True
         request_queue_size = 256
+        _slots = threading.BoundedSemaphore(connection_cap)
+
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not self._slots.acquire(blocking=False):
+                # At capacity: answer 503 and close instead of spawning an
+                # unbounded handler thread. The send is time-bounded so a
+                # stalled peer cannot block the accept loop.
+                try:
+                    request.settimeout(min(2.0, read_deadline_s))
+                    body = b'{"error": "overloaded", "message": "connection limit reached"}'
+                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                    b"Content-Type: application/json\r\n"
+                                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                                    b"Connection: close\r\n\r\n" + body)
+                except OSError:
+                    # Peer already gone before the 503 landed; the
+                    # rejection still happened, so this is observability
+                    # only, never a reason to fail the accept loop.
+                    logging.getLogger("uao.http").debug(
+                        "overload 503 could not be sent (peer gone)")
+                finally:
+                    self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self._slots.release()
+                raise
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._slots.release()
 
     srv = Server((host, port), H)
     if tls:

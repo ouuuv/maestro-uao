@@ -27,5 +27,7 @@ def test_trace_propagates_to_worker_spans_and_otlp(cluster):
     assert parse_traceparent("garbage") is None
     # metrics endpoint exposes Prometheus text
     import urllib.request
-    body = urllib.request.urlopen(cluster.urls[0] + "/metrics").read().decode()
+    req = urllib.request.Request(cluster.urls[0] + "/metrics",
+                                 headers={"Authorization": f"Bearer {cluster.admin_token}"})
+    body = urllib.request.urlopen(req).read().decode()
     assert "uao_" in body and "# TYPE" in body
