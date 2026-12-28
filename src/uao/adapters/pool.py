@@ -41,10 +41,12 @@ class ActorConnector(Connector):
 
 class ConnectorPool:
     def __init__(self, registry: CapabilityRegistry, *, max_instances: int = 5_000, idle_ttl: float = 600.0,
-                 secrets: SecretResolver | None = None, actors: ActorRuntime | None = None):
+                 secrets: SecretResolver | None = None, actors: ActorRuntime | None = None,
+                 operator_network_allow: tuple[str, ...] = ()):
         self.registry = registry
         self.max_instances = max_instances
         self.idle_ttl = idle_ttl
+        self.operator_network_allow = tuple(operator_network_allow)
         self.secrets = secrets or SecretResolver()
         self.actors = actors or ActorRuntime()
         self._live: OrderedDict[str, tuple[Connector, float]] = OrderedDict()
@@ -58,6 +60,7 @@ class ConnectorPool:
             raise UAOError(ErrorCategory.UNSUPPORTED_OPERATION, f"no connector for protocol {m.protocol!r}",
                            retryable=False)
         conn = cls(m, factory=self.registry.factory(m.key), secrets=self.secrets)
+        conn.operator_network_allow = self.operator_network_allow
         if isinstance(conn, ActorConnector):
             conn.runtime = self.actors
         return conn

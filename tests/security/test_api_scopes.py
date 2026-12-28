@@ -49,8 +49,8 @@ def _call(base, method, path, body=None, token=None):
 
 async def _serve(tokens=TOKENS):
     orch = Orchestrator()
-    orch.register(quick_manifest("upper"), lambda s: s.upper())
-    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
+    orch.register(quick_manifest("upper"), lambda s: s.upper(), shared=True)
+    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed", shared=True)
     srv = APIServer(orch, port=0, tokens=tokens)
     await srv.start()
     return orch, srv, f"http://127.0.0.1:{srv.port}"
@@ -343,8 +343,8 @@ async def test_registrar_cannot_activate_own_gated_capability():
 # ---------------------------------------------------------------- core gate
 async def test_core_rechecks_scopes_below_http():
     orch = Orchestrator()
-    orch.register(quick_manifest("upper"), lambda s: s.upper())
-    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
+    orch.register(quick_manifest("upper"), lambda s: s.upper(), shared=True)
+    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed", shared=True)
     read_only = frozenset({"read"})
     with pytest.raises(UAOError) as e:
         orch.registry.register(quick_manifest("nope"), actor="alice",

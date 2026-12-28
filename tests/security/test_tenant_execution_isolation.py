@@ -44,7 +44,7 @@ def _call(base, method, path, body=None, token=None):
 
 async def _serve():
     orch = Orchestrator()
-    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper())
+    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper(), shared=True)
     orch.register(quick_manifest("a-only", permissions={"tenants": ["tenant-a"]}),
                   lambda s: f"secret-for-{s}")
     srv = APIServer(orch, port=0, tokens=TOKENS)
@@ -156,7 +156,7 @@ async def test_cross_tenant_checkpoint_id_collision_denied():
     # After a restart only the checkpoint remains; submitting its id as
     # another tenant must not overwrite (or read) the checkpoint.
     orch = Orchestrator()
-    orch.register(quick_manifest("upper"), lambda s: s.upper())
+    orch.register(quick_manifest("upper"), lambda s: s.upper(), shared=True)
     orch.store.put("workflow", "wf-ckpt", {"tenant": "tenant-a", "inputs": {"x": 1}})
     with pytest.raises(UAOError) as exc:
         await orch.submit({"tasks": [{"id": "b", "capability": "upper", "input": "hi"}]},

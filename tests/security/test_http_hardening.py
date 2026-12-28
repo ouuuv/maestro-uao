@@ -37,8 +37,8 @@ async def serve(orch=None, **kw):
 def echo_orch(effects=None):
     orch = Orchestrator()
     effects = effects if effects is not None else []
-    orch.register(quick_manifest("echo"), lambda x: effects.append(x) or x)
-    orch.register(quick_manifest("other"), lambda x: effects.append(("other", x)) or x)
+    orch.register(quick_manifest("echo"), lambda x: effects.append(x) or x, shared=True)
+    orch.register(quick_manifest("other"), lambda x: effects.append(("other", x)) or x, shared=True)
     return orch, effects
 
 
@@ -200,7 +200,7 @@ async def test_core_rejects_non_finite_timeout_deadline_ttl():
 
 async def test_approval_ttl_non_finite_rejected_even_when_denying():
     orch = Orchestrator()
-    orch.register(quick_manifest("deploy", risk_class="high"), lambda x: "done")
+    orch.register(quick_manifest("deploy", risk_class="high"), lambda x: "done", shared=True)
     try:
         env = await orch.invoke("deploy", "run", {}, actor="alice", task_id="t-1")
         assert env.status.value == "needs_approval"
@@ -457,7 +457,7 @@ async def test_idempotency_concurrent_different_request_409():
         effects.append(x)
         await asyncio.sleep(0.3)
         return x
-    orch.register(quick_manifest("echo"), slow)
+    orch.register(quick_manifest("echo"), slow, shared=True)
     async with serve(orch, tokens=TOKENS) as (_, srv):
         r1, r2 = await asyncio.gather(
             raw(srv.port, req(body=invoke_body(idempotency_key="k"), port=srv.port, headers=[AUTH])),
@@ -475,7 +475,7 @@ async def test_idempotency_failed_attempt_burns_key_for_other_requests():
         if len(calls) == 1:
             raise RuntimeError("boom")
         return x
-    orch.register(quick_manifest("echo"), flaky)
+    orch.register(quick_manifest("echo"), flaky, shared=True)
     try:
         env = await orch.invoke("echo", "run", "hi", idempotency_key="k")
         assert not env.ok

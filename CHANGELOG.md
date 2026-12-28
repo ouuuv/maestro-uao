@@ -12,6 +12,22 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Capabilities are private to their owner tenant by default;
+  `allow_private` is a request, not a grant (A1378-C-001/C-002).**
+  Absent `permissions.tenants` no longer means all tenants: a capability
+  is visible/invocable only by its owner tenant, tenants explicitly
+  listed in `permissions.tenants`, or every tenant when the operator
+  registers it `shared=True` from host code (fleet file: `"shared": true`,
+  optionally `"owner_tenant"`). `default`-owned built-ins are not
+  auto-shared. Likewise a manifest's `permissions.network.allow_private`
+  reaches a private target only with an explicit operator `host:port`
+  entry (`OrchestratorConfig.operator_network_allow`, CLI
+  `--allow-network-host host:port`, or `UAO_OPERATOR_NETWORK_ALLOW`), and
+  manifest `allow_ports` no longer widens public ports alone;
+  metadata/link-local remain blocked under every policy. Deployments
+  relying on the shared catalog or self-declared private access must
+  declare shares and operator entries explicitly.
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the

@@ -56,7 +56,9 @@ def test_guard_still_allows_global_addresses(monkeypatch, addr):
 
 
 def test_allow_private_still_permits_cgnat_explicitly(monkeypatch):
-    # allow_private is an explicit operator opt-in to non-global targets;
-    # only metadata/link-local stay blocked under it (covered elsewhere).
+    # A1378-C-002: the manifest request plus an explicit operator
+    # host:port entry permits CGNAT; only metadata/link-local stay
+    # blocked under it (covered elsewhere).
     _fake_dns(monkeypatch, {"alias.example": ["100.64.0.1"]})
-    assert guard_url("http://alias.example/", {"allow_private": True}) == ["100.64.0.1"]
+    assert guard_url("http://alias.example/", {"allow_private": True},
+                     operator_network_allow=("alias.example:80",)) == ["100.64.0.1"]

@@ -34,8 +34,8 @@ def _call(base, method, path, body=None, token=None):
 
 async def _serve():
     orch = Orchestrator()
-    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper())
-    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed")
+    orch.register(quick_manifest("upper", tags=["text"]), lambda s: s.upper(), shared=True)
+    orch.register(quick_manifest("deploy", risk_class="high"), lambda s: "deployed", shared=True)
     orch.register(quick_manifest("a-only", permissions={"tenants": ["tenant-a"]}),
                   lambda s: "secret")
     srv = APIServer(orch, port=0, tokens=TOKENS)

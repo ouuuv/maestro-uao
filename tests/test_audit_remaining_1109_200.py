@@ -305,13 +305,16 @@ def test_h003_count_visible_and_bounded_search():
         _reg(reg, f"acme{i}", tenants=["acme"])
     for i in range(5):
         _reg(reg, f"globex{i}", tenants=["globex"])
-    assert reg.count_visible("acme") == 60
-    assert reg.count_visible("globex") == 55
-    assert reg.count_visible("nobody") == 50
+    # A1378-C-001: unshared default-owned caps count only for default;
+    # listed tenants count their explicit shares.
+    assert reg.count_visible("acme") == 10
+    assert reg.count_visible("globex") == 5
+    assert reg.count_visible("nobody") == 0
+    assert reg.count_visible("default") == 65
     items, total, truncated = reg.search_visible("acme", limit=10)
-    assert (len(items), total, truncated) == (10, 60, False)
+    assert (len(items), total, truncated) == (10, 10, False)
     items, total, truncated = reg.search_visible("acme", tag="t", limit=5, scan_limit=20)
-    assert truncated is True and total <= 20 and len(items) == 5
+    assert truncated is True and total <= 20 and len(items) <= 5
     items, total, truncated = reg.search_visible("acme", text="acme", limit=100)
     assert total == 10 and not truncated
     assert all("globex" not in r.key for r in items)
