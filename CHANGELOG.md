@@ -12,6 +12,29 @@ than it is.
 
 ## Breaking changes (unreleased, pending first tag)
 
+- **Workflow agent instance and run ownership bound to the principal
+  (A1378-H-001).** On the authenticated API path a workflow task's
+  ``spec.actor`` must name the submitting principal's own virtual-agent
+  instance (or be omitted, meaning the principal); naming another
+  user's instance is refused ``actor_mismatch`` before any run,
+  approval or state change, and ``input.actor_id`` is never an identity
+  source on any path. A workflow run is owned by (tenant, actor):
+  another actor in the same tenant gets the same 404 as a missing id
+  on read/cancel/resume/idempotent-submit, and lists show only the
+  caller's runs. Idempotency keys are scoped to tenant+actor. Trusted
+  host code (``scopes=None``) keeps named shared agents. Pre-fix state
+  under a user's name stays attributed to that user (poisoned writes
+  cannot be distinguished and are not migrated); state under a shared
+  named agent becomes unreachable through the API, is not migrated,
+  and remains reachable only from trusted host code. A pre-fix or
+  host checkpoint/run whose plan reached a foreign instance
+  (``spec.actor`` or ``input.actor_id``) is refused on API resume and
+  not exposed on API read/list/cancel/idempotent-submit, so stored
+  outputs from a pre-fix exploit are not delivered after upgrade.
+  Another actor's plan goal is redacted from ``/events`` and approval
+  ``input_digest`` is no longer shown by the API.
+
+
 - **Approval grants always expire (A121-F-007).** The granted-approval
   lifetime (`ttl` in the kernel policy engine / `POST /approvals/{id}`,
   `ttl_s` in distributed `create_approval`) defaults to 1 hour in the

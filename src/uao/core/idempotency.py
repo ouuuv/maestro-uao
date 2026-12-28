@@ -69,8 +69,9 @@ def request_fingerprint(*, tenant: str, capability: Any, operation: Any,
     """SHA-256 over the canonical (tenant, capability, operation, input,
     query, context, output_schema, fallback, actor_id) request identity.
     Timeout and retry policy are not part of the identity. The
-    idempotency caller passes no ``actor_id`` (its key is already
-    tenant-scoped); the approval digest (A200-M-01 A15) binds the
+    idempotency caller passes the effective ``actor_id`` too (its key
+    is tenant+actor-scoped, A1378-H-001); the approval digest
+    (A200-M-01 A15) binds the
     effective ``actor_id`` the connector will see, so a grant cannot be
     replayed under a different agent identity."""
     blob = json.dumps(
