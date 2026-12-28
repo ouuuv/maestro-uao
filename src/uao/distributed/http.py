@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import random
@@ -294,7 +295,11 @@ def make_server(host: str, port: int, router: Router, *, on_error: Callable[[Exc
                                     b"Content-Length: " + str(len(body)).encode() + b"\r\n"
                                     b"Connection: close\r\n\r\n" + body)
                 except OSError:
-                    pass
+                    # Peer already gone before the 503 landed; the
+                    # rejection still happened, so this is observability
+                    # only, never a reason to fail the accept loop.
+                    logging.getLogger("uao.http").debug(
+                        "overload 503 could not be sent (peer gone)")
                 finally:
                     self.shutdown_request(request)
                 return
