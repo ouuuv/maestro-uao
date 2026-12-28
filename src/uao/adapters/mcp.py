@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from typing import Any
 
 from ..core.manifest import Manifest, parse_manifest
@@ -33,6 +34,7 @@ class MCPStdioConnector(Connector):
         self._reader: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
         self.server_info: dict[str, Any] = {}
+        self._pin_dir: tempfile.TemporaryDirectory | None = None
 
     async def _ensure(self) -> None:
         if self._proc and self._proc.returncode is None:
@@ -48,25 +50,58 @@ class MCPStdioConnector(Connector):
             # process connector: same allow-list/content pin (rechecked at
             # spawn, so a script edited after approval is refused), same
             # operator pass_env allow-list, same bwrap-or-refuse isolation.
-            from ..core.registry import process_command_allowed
-            from .process import _isolate, operator_pass_env
-            if not process_command_allowed(raw_cmd, ep):
+            # A1378-M-013: the verified bytes are copied to a private dir
+            # kept for the server's lifetime; the copy is what executes.
+            from ..core.registry import pin_process_command
+            from .process import _isolate, limit_spec, operator_pass_env
+            pin_dir = tempfile.TemporaryDirectory(prefix="uao-pin-")
+            pinned_cmd = pin_process_command(raw_cmd, ep, pin_dir.name)
+            if pinned_cmd is None:
+                pin_dir.cleanup()
                 raise UAOError(ErrorCategory.SECURITY_BLOCK,
                                "MCP entrypoint.command is not allow-listed/content-pinned",
                                code="command_not_allowlisted", retryable=False)
-            cmd = [sys.executable if c == "{python}" else c for c in raw_cmd]
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
-            env.update(operator_pass_env(ep))
-            exec_cmd = _isolate(cmd, env)
-            self._proc = await asyncio.create_subprocess_exec(
-                *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=env, limit=16 * 1024 * 1024)
-            self._reader = asyncio.create_task(self._read_loop())
-            init = await self._call("initialize", {
-                "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                "clientInfo": {"name": "maestro-uao", "version": "0.1.0"}}, timeout=15)
-            self.server_info = init or {}
-            await self._notify("notifications/initialized", {})
+            pinned_path = next(c for c in pinned_cmd if c.startswith(pin_dir.name + os.sep))
+            try:
+                cmd = [sys.executable if c == "{python}" else c for c in pinned_cmd]
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+                env.update(operator_pass_env(ep))
+                # A1378-M-015 sibling: MCP spawn carried no rlimits at all.
+                # fsize/nofile apply; cpu/as do not -- their manifest values
+                # are per-invocation budgets and this server is long-lived
+                # (declared residual, not a silent gap).
+                lim = self.manifest.resource_limits or {}
+                spec = limit_spec({"max_file_mb": lim["max_file_mb"]}
+                                  if "max_file_mb" in lim else {})
+                from ..core.limit_bootstrap import wrap as _wrap_limits
+                wrapped = _wrap_limits(sys.executable, spec, cmd) if spec else cmd
+                exec_cmd = _isolate(
+                    wrapped, env, bind_cmd=[sys.executable],
+                    pinned_map={pinned_path: "/uao-pinned/" + os.path.basename(pinned_path)})
+                self._proc = await asyncio.create_subprocess_exec(
+                    *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL, env=env, limit=16 * 1024 * 1024)
+                self._pin_dir = pin_dir
+                self._reader = asyncio.create_task(self._read_loop())
+                init = await self._call("initialize", {
+                    "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                    "clientInfo": {"name": "maestro-uao", "version": "0.1.0"}}, timeout=15)
+                self.server_info = init or {}
+                await self._notify("notifications/initialized", {})
+            except BaseException:
+                # Explicit cleanup, not the TemporaryDirectory finalizer;
+                # a half-initialized server must not be reused by the
+                # next _ensure as if initialize had succeeded.
+                if self._reader:
+                    self._reader.cancel()
+                    self._reader = None
+                if self._proc and self._proc.returncode is None:
+                    self._proc.kill()
+                    await self._proc.wait()
+                self._proc = None
+                pin_dir.cleanup()
+                self._pin_dir = None
+                raise
 
     async def _read_loop(self) -> None:
         if not self._proc or not self._proc.stdout:
@@ -159,6 +194,9 @@ class MCPStdioConnector(Connector):
         if self._reader:
             self._reader.cancel()
         self._proc = None
+        if self._pin_dir is not None:
+            self._pin_dir.cleanup()
+            self._pin_dir = None
 
 
 async def manifest_from_mcp(command: list[str], capability_id: str, *, version: str,

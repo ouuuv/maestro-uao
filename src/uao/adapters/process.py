@@ -5,7 +5,7 @@ stdin and must write one JSON value to stdout. Isolation measures applied:
 
 * clean environment (no inherited credentials), private temp working dir;
 * hard wall-clock timeout with process-group kill;
-* POSIX rlimits for CPU seconds, address space and open files (when available);
+* POSIX rlimits for CPU seconds, address space, open files and file size;
 * stdout capped at ``resource_limits.max_output_bytes``.
 
 This is process-level isolation. For untrusted, high-risk code combine it with a
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -24,9 +25,59 @@ import sys
 import tempfile
 from typing import Any
 
+from ..core.limit_bootstrap import DEFAULT_FSIZE_BYTES
 from ..core.limit_bootstrap import wrap as _wrap_limits
+from ..core.sandbox import bwrap_layout as _shared_bwrap_layout
 from ..core.types import ErrorCategory, InvocationContext, UAOError
 from .base import Connector, redact, register_protocol
+
+def limit_spec(limits: dict[str, Any] | None) -> dict[str, Any]:
+    """rlimits for the wrapper process (no preexec_fn: it can deadlock
+    between fork and exec in a multithreaded process).
+
+    ``fsize`` is always present (A1378-M-015): the shared
+    ``DEFAULT_FSIZE_BYTES`` the distributed sandbox handler already
+    enforced, overridable per manifest via ``max_file_mb`` -- a
+    malformed override fails closed instead of silently dropping the
+    bound. ``as`` carries no best-effort flag (A1378-M-016): if
+    RLIMIT_AS cannot be applied the wrapper dies before exec and the
+    invocation fails, never runs silently unlimited.
+    """
+    lim = limits or {}
+    spec: dict[str, Any] = {"setsid": True, "nofile": 256}
+    if os.name != "posix":
+        return {}
+
+    def positive_mb(key: str) -> int:
+        # A malformed budget fails closed: int() truncation of a
+        # negative/huge value would otherwise reach setrlimit as an
+        # effectively-unlimited bound (the kernel accepts negative
+        # RLIMIT_AS as a huge unsigned value) -- M-016's silent gap
+        # through the value itself rather than the failure path.
+        v = lim[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                or not math.isfinite(v) or v <= 0:
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           f"resource_limits.{key} must be a positive number",
+                           code="resource_limit_invalid", retryable=False)
+        return int(v * 1024 * 1024)
+
+    if "cpu_seconds" in lim:
+        cpu = lim["cpu_seconds"]
+        if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) \
+                or not math.isfinite(cpu) or cpu <= 0:
+            raise UAOError(ErrorCategory.INVALID_INPUT,
+                           "resource_limits.cpu_seconds must be a positive number",
+                           code="resource_limit_invalid", retryable=False)
+        # RLIMIT_CPU is whole seconds; a sub-second budget truncating to
+        # 0 would SIGXCPU the child at exec instead of bounding it.
+        spec["cpu"] = [max(1, int(cpu)), max(1, int(cpu)) + 1]
+    if "memory_mb" in lim:
+        spec["as"] = positive_mb("memory_mb")
+    spec["fsize"] = positive_mb("max_file_mb") if "max_file_mb" in lim \
+        else DEFAULT_FSIZE_BYTES
+    return spec
+
 
 @register_protocol
 class ProcessConnector(Connector):
@@ -36,41 +87,42 @@ class ProcessConnector(Connector):
         return self.manifest.resource_limits or {}
 
     def _limit_spec(self) -> dict[str, Any]:
-        """rlimits for the wrapper process (no preexec_fn: it can deadlock
-        between fork and exec in a multithreaded process)."""
-        lim = self._limits()
-        spec: dict[str, Any] = {"setsid": True, "nofile": 256}
-        if os.name != "posix":
-            return {}
-        if "cpu_seconds" in lim:
-            cpu = int(lim["cpu_seconds"])
-            spec["cpu"] = [cpu, cpu + 1]
-        if "memory_mb" in lim:
-            spec["as"] = int(lim["memory_mb"]) * 1024 * 1024
-            spec["as_best_effort"] = True
-        return spec
+        return limit_spec(self._limits())
 
     async def invoke(self, operation: str, input: Any, ctx: InvocationContext) -> Any:
         ep = self.manifest.entrypoint or {}
         cmd = ep.get("command")
         if not cmd or not isinstance(cmd, list):
             raise UAOError(ErrorCategory.PERMANENT_FAILURE, "entrypoint.command missing", retryable=False)
-        from ..core.registry import process_command_allowed
-        if not process_command_allowed(cmd, ep):
+        from ..core.registry import pin_process_command
+        # A1378-M-013: verify the digest and copy those exact bytes into a
+        # private dir; the copy is what gets bound and executed, so
+        # swapping the original file after the check changes nothing.
+        pin_dir = tempfile.TemporaryDirectory(prefix="uao-pin-")
+        pinned_cmd = pin_process_command(cmd, ep, pin_dir.name)
+        if pinned_cmd is None:
+            pin_dir.cleanup()
             raise UAOError(ErrorCategory.SECURITY_BLOCK, "entrypoint.command is not allow-listed",
                            code="command_not_allowlisted", retryable=False)
-        cmd = [sys.executable if c == "{python}" else c for c in cmd]
-        op = self.manifest.operations.get(operation)
-        timeout = ctx.remaining() or (op.timeout_seconds if op else 30.0)
-        max_out = int(self._limits().get("max_output_bytes", 4 * 1024 * 1024))
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
-               "UAO_TRACE_ID": ctx.trace_id, "UAO_TASK_ID": ctx.task_id}
-        env.update(operator_pass_env(ep))
-        payload = json.dumps({"operation": operation, "input": input}).encode()
-        with tempfile.TemporaryDirectory(prefix="uao-proc-") as wd:
+        pinned_path = next(c for c in pinned_cmd if c.startswith(pin_dir.name + os.sep))
+        try:
+            cmd = [sys.executable if c == "{python}" else c for c in pinned_cmd]
+            op = self.manifest.operations.get(operation)
+            timeout = ctx.remaining() or (op.timeout_seconds if op else 30.0)
+            max_out = int(self._limits().get("max_output_bytes", 4 * 1024 * 1024))
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
+                   "UAO_TRACE_ID": ctx.trace_id, "UAO_TASK_ID": ctx.task_id}
+            env.update(operator_pass_env(ep))
+            payload = json.dumps({"operation": operation, "input": input}).encode()
+        except BaseException:
+            pin_dir.cleanup()  # explicit, not the finalizer
+            raise
+        with pin_dir, tempfile.TemporaryDirectory(prefix="uao-proc-") as wd:
             spec = self._limit_spec()
             wrapped = _wrap_limits(sys.executable, spec, cmd) if spec else cmd
-            exec_cmd = _isolate(wrapped, env, bind_cmd=[sys.executable, *cmd[:2]])
+            exec_cmd = _isolate(
+                wrapped, env, bind_cmd=[sys.executable],
+                pinned_map={pinned_path: "/uao-pinned/" + os.path.basename(pinned_path)})
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *exec_cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -223,22 +275,12 @@ _BWRAP_USABLE: bool | None = None
 def _bwrap_layout() -> list[str]:
     """Rootfs layout shared by the usability probe and ``_isolate``.
 
-    On merged-usr systems /bin, /lib, /lib64 and /sbin are symlinks into
-    /usr; a probe that binds only /usr and execs /bin/true fails there
-    even though isolation would work, pushing operators toward the
-    trusted-host-exec override. Probe and isolate must build the same
-    rootfs, so both take it from here.
+    The single definition lives in :mod:`uao.core.sandbox` and is shared
+    with the distributed sandbox handler (A1378-M-014: narrowed /usr
+    binds, no whole-/usr exposure); probe and isolate must build the
+    same rootfs, so both take it from there.
     """
-    args = ["--unshare-all", "--ro-bind", "/usr", "/usr",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    for d in ("/bin", "/lib", "/lib64", "/sbin"):
-        if os.path.islink(d):
-            args += ["--symlink", os.readlink(d), d]
-        elif os.path.isdir(d):
-            args += ["--ro-bind", d, d]
-    if os.path.isdir("/etc/alternatives"):
-        args += ["--ro-bind", "/etc/alternatives", "/etc/alternatives"]
-    return args
+    return _shared_bwrap_layout()
 
 
 def _bwrap_usable(bwrap: str) -> bool:
@@ -256,14 +298,18 @@ def _bwrap_usable(bwrap: str) -> bool:
     return _BWRAP_USABLE
 
 
-def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = None) -> list[str]:
-    """Wrap in bwrap (no network, read-only /usr, private /tmp, cleared env).
+def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = None,
+             pinned_map: dict[str, str] | None = None) -> list[str]:
+    """Wrap in bwrap (no network, narrowed /usr binds, private /tmp, cleared env).
 
     Without bwrap the process would run on the host with full filesystem
     access, so refuse -- unless the operator explicitly declares these
     capabilities trusted host code via UAO_PROCESS_TRUSTED_HOST_EXEC=1.
-    The script/binary itself is ro-bound at its own path; its content was
-    already digest-checked against the approved manifest.
+    ``pinned_map`` maps a private pinned-content copy (A1378-M-013) to
+    its sandbox path: the copy is ro-bound there and argv elements naming
+    the host copy are rewritten, so the sandbox executes the verified
+    bytes. In trusted-host mode argv keeps the host copy path, which is
+    the same verified bytes.
     """
     bwrap = shutil.which("bwrap")
     if bwrap and not _bwrap_usable(bwrap):
@@ -280,8 +326,13 @@ def _isolate(cmd: list[str], env: dict[str, str], bind_cmd: list[str] | None = N
                "--chdir", "/tmp", "--clearenv"]
     for k, v in env.items():
         wrapped += ["--setenv", k, v]
+    for host_path, sandbox_path in (pinned_map or {}).items():
+        wrapped += ["--ro-bind", host_path, sandbox_path]
+        cmd = [sandbox_path if c == host_path else c for c in cmd]
     # ro-bind the interpreter/script/binary at their own paths if outside /usr
     for i, path in enumerate(bind_cmd if bind_cmd is not None else cmd[:2]):
+        if path in (pinned_map or {}):
+            continue
         if os.path.isabs(path) and not path.startswith("/usr/") and os.path.exists(path):
             # interpreter: bind its prefix (stdlib/venv); script/binary: the file
             target = os.path.dirname(os.path.dirname(path)) if i == 0 or path == sys.executable else path

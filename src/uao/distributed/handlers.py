@@ -11,6 +11,7 @@ import base64
 import binascii
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -23,7 +24,9 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from ..core.limit_bootstrap import DEFAULT_FSIZE_BYTES
 from ..core.limit_bootstrap import wrap as _wrap_limits
+from ..core.sandbox import bwrap_layout
 
 
 class HandlerError(Exception):
@@ -327,16 +330,10 @@ def sandbox_command(argv: list[str]) -> list[str]:
     """Build an isolation wrapper: no network, read-only system, private /tmp, no host home. Fail closed."""
     bwrap = shutil.which("bwrap")
     if bwrap:
-        cmd = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-               "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        # Shared narrowed layout (A1378-M-014): no whole-/usr bind.
+        cmd = [bwrap, "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+               *bwrap_layout(),
                "--chdir", "/tmp", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin"]
-        for d in ("/bin", "/lib", "/lib64", "/sbin"):
-            if os.path.islink(d):
-                cmd += ["--symlink", os.readlink(d), d]
-            elif os.path.isdir(d):
-                cmd += ["--ro-bind", d, d]
-        if os.path.isdir("/etc/alternatives"):
-            cmd += ["--ro-bind", "/etc/alternatives", "/etc/alternatives"]
         return cmd + ["--"] + argv
     # No unshare fallback (C-006): it shares the host filesystem and
     # environment, so it is not isolation for untrusted code. Fail closed.
@@ -348,8 +345,22 @@ def sandbox(ctx: TaskContext) -> Any:
     argv = ctx.input.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise HandlerError("argv must be a non-empty list of strings", category="permanent", retryable=False)
-    timeout = min(60.0, float(ctx.input.get("timeout_s", 10)))
-    mem = int(ctx.input.get("memory_mb", 256)) * 1024 * 1024
+    # Caller-supplied budgets are validated like the kernel path
+    # (A1378-M-016 sibling): a negative memory_mb reached setrlimit as
+    # an effectively-unlimited RLIMIT_AS, and a non-numeric one raised
+    # an unhandled ValueError instead of a handler error.
+    raw_timeout = ctx.input.get("timeout_s", 10)
+    raw_mem = ctx.input.get("memory_mb", 256)
+    if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) \
+            or not math.isfinite(raw_timeout) or raw_timeout <= 0:
+        raise HandlerError("timeout_s must be a positive number",
+                           category="permanent", retryable=False)
+    if isinstance(raw_mem, bool) or not isinstance(raw_mem, (int, float)) \
+            or not math.isfinite(raw_mem) or raw_mem <= 0:
+        raise HandlerError("memory_mb must be a positive number",
+                           category="permanent", retryable=False)
+    timeout = min(60.0, float(raw_timeout))
+    mem = int(raw_mem) * 1024 * 1024
 
     # rlimits are applied by a single-threaded wrapper process inside the
     # sandbox, not preexec_fn (deadlock risk between fork and exec in a
@@ -361,7 +372,8 @@ def sandbox(ctx: TaskContext) -> Any:
         raise HandlerError("no python3 in sandbox layout for limit wrapper; refusing",
                            category="security", retryable=False)
     wrapped = _wrap_limits(python, {"as": mem, "cpu": int(timeout) + 1,
-                                     "fsize": 16 * 1024 * 1024}, argv)
+                                     "nofile": 256,
+                                     "fsize": DEFAULT_FSIZE_BYTES}, argv)
     cmd = sandbox_command(wrapped)
     try:
         p = subprocess.run(cmd, input=(ctx.input.get("stdin") or "").encode(), capture_output=True, timeout=timeout,

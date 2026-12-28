@@ -11,6 +11,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+#: Default RLIMIT_FSIZE for sandboxed execution (A1378-M-015): the value
+#: the distributed sandbox handler already enforced, now the single
+#: source every execution path shares so the copies cannot drift.
+DEFAULT_FSIZE_BYTES = 16 * 1024 * 1024
+
 BOOTSTRAP = (
     "import json,os,resource,sys\n"
     "lim=json.loads(sys.argv[1]); cmd=sys.argv[3:]\n"
@@ -18,10 +23,12 @@ BOOTSTRAP = (
     "for name,key in (('RLIMIT_CPU','cpu'),('RLIMIT_AS','as'),"
     "('RLIMIT_NOFILE','nofile'),('RLIMIT_FSIZE','fsize')):\n"
     "    if key in lim:\n"
+    # No best-effort escape (A1378-M-016): a limit that cannot be applied
+    # -- RLIMIT_AS included -- kills the wrapper before exec, so the
+    # command never runs silently unlimited. There is deliberately no
+    # spec key that re-enables swallowing the failure.
     "        v=lim[key]; pair=(v,v) if isinstance(v,int) else tuple(v)\n"
-    "        try: resource.setrlimit(getattr(resource,name),pair)\n"
-    "        except (ValueError,OSError):\n"
-    "            if not (key=='as' and lim.get('as_best_effort')): raise\n"
+    "        resource.setrlimit(getattr(resource,name),pair)\n"
     "os.execvpe(cmd[0],cmd,os.environ)\n"
 )
 
