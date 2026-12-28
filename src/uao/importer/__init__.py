@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,8 +91,54 @@ class Importer:
         self._copy_safely(src, dest, rep)
         return self._inspect(dest, rep)
 
+    @staticmethod
+    def _validate_git_url(url: str) -> None:
+        """Fail closed on option/transport injection via the clone URL (A1378-H-017).
+
+        The URL is one argv element, but git still parses a leading ``-`` as a
+        clone option (e.g. an upload-pack override) and a ``word::`` prefix as
+        an arbitrary transport command (``ext::``). Only remote schemes and
+        the scp-like ``user@host:path`` form are accepted, matching the
+        ``protocol.file.allow=never`` already set on the clone: local trees
+        enter through ``import_path``, not through git transport. In every
+        accepted form the user and host parts must be non-empty and must not
+        start with ``-`` (option-shaped), and no whitespace or unicode
+        control/format characters may appear anywhere.
+        """
+        def reject() -> None:
+            raise UAOError(ErrorCategory.INVALID_INPUT, "git URL is not an accepted remote",
+                           retryable=False)
+        if not isinstance(url, str) or not url:
+            reject()
+        if any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Zs")
+               for c in url):
+            reject()
+        if url.startswith("-"):
+            reject()
+        if re.match(r"[A-Za-z][\w+.\-]*::", url):  # ext:: and friends: transport command
+            reject()
+        if "://" in url:
+            scheme, rest = url.split("://", 1)
+            if scheme.lower() not in ("https", "http", "git", "ssh", "git+ssh", "ssh+git"):
+                reject()
+            authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+            if "\\" in authority or "%" in authority:
+                reject()  # encoded/backslash authority: host parsing ambiguity
+            userinfo, at, hostport = authority.rpartition("@")
+            if at and (not userinfo or userinfo.startswith("-") or ":" in userinfo):
+                reject()  # no embedded credentials: the URL is persisted in reports
+            host = hostport[1:].split("]", 1)[0] if hostport.startswith("[") \
+                else hostport.split(":", 1)[0]
+            if not host or host.startswith("-"):
+                reject()
+        else:
+            m = re.fullmatch(r"([^/@:]+)@([^/:]+):(.+)", url)
+            if "::" in url or not m or m.group(1).startswith("-") or m.group(2).startswith("-"):
+                reject()  # not scp-like user@host:path with a non-empty path
+
     def import_git(self, url: str, revision: str, *, actor: str) -> ImportReport:
-        if not re.fullmatch(r"[0-9a-f]{7,40}|v?[0-9][\w.\-]*", revision):
+        self._validate_git_url(url)
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{7,40}|v?[0-9][\w.\-]*", revision):
             raise UAOError(ErrorCategory.INVALID_INPUT, "git revision must be a commit SHA or version tag",
                            retryable=False)
         rep = ImportReport(new_id("imp_"), f"{url}@{revision}", actor)
@@ -99,9 +146,9 @@ class Importer:
         env = {"PATH": os.environ.get("PATH", ""), "GIT_TERMINAL_PROMPT": "0", "HOME": str(tmp)}
         try:
             subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
-                            "clone", "--no-recurse-submodules", "--quiet", url, str(tmp / "src")],
+                            "clone", "--no-recurse-submodules", "--quiet", "--", url, str(tmp / "src")],
                            check=True, env=env, timeout=300, capture_output=True)
-            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", revision],
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", revision, "--"],
                            cwd=tmp / "src", check=True, env=env, timeout=60, capture_output=True)
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp / "src", check=True, env=env,
                                     capture_output=True, text=True).stdout.strip()
