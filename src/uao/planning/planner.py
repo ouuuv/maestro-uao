@@ -1,4 +1,12 @@
-"""Hybrid HTN planner: goal -> intent -> method decomposition -> annotated DAG (B-10, UAO-X08-001/002).
+"""Domain method planner: goal -> intent -> fixed method -> annotated DAG (B-10, UAO-X08-001/002).
+
+Naming honesty (A1378-H-020/H-021): this is not a general HTN planner and
+contains no LLM. Exactly seven goal types have a hand-written method
+(``METHODS`` below, matching ``interpreter.GOAL_TYPES``); a compound goal
+spanning two types is not decomposed -- classification ties end in
+``needs_clarification`` and at most one method ever runs. The optional model
+proposer is an untrusted external input (static/adversarial in tests; no
+real LLM has been evaluated, BLK-07).
 
 Methods are explicit, reviewable decompositions of a goal type into steps. They reuse the linked
 enterprise templates (procurement, production order, maintenance) as compound tasks and add

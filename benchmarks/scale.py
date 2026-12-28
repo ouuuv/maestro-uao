@@ -84,7 +84,12 @@ async def bench_registry(n: int) -> dict:
     ok = sum(e.ok for e in envs)
     out = {"capabilities": n, "register_seconds": round(reg_s, 2), "register_per_sec": int(n / reg_s),
            "registry_rss_mb": round(mem, 1), "bytes_per_capability": int(mem * 1024 * 1024 / n),
-           "select_p50_ms": round(lat[len(lat) // 2], 3), "select_p99_ms": round(lat[int(len(lat) * .99)], 3),
+           # A1378-H-027: the latency is bounded by the scan window, not the
+           # fleet; record the window and sample size next to the percentiles.
+           "select_queries": len(lat), "select_scan_limit": 2000,
+           "select_p50_ms": round(lat[len(lat) // 2], 3),
+           "select_p95_ms": round(lat[int(len(lat) * .95)], 3),
+           "select_p99_ms": round(lat[int(len(lat) * .99)], 3),
            "spread_invocations": k, "spread_ok": ok, "spread_per_sec": int(k / inv_s),
            "live_connectors_after": len(orch.pool), "connector_pool_cap": orch.pool.max_instances}
     await orch.close()
@@ -111,9 +116,18 @@ async def bench_agents(n_agents: int, n_msgs: int) -> dict:
         done += len(envs)
     secs = time.perf_counter() - t
     st = orch.pool.actors.stats()
-    out = {"addressable_agents": n_agents, "messages": n_msgs, "ok": ok, "seconds": round(secs, 2),
+    # A1378-H-028/H-029: addressable != touched. Record how many distinct
+    # agents the messages actually touched, which store retained their
+    # state, and absolute RSS (the delta alone is misleading when this runs
+    # after the registry bench in the same process: freed registry memory
+    # is not returned to the OS, which produced a negative delta).
+    touched = len({(i * 104729) % n_agents for i in range(n_msgs)})
+    out = {"addressable_agents": n_agents, "distinct_touched_agents": touched,
+           "state_store": type(orch.store).__name__,
+           "messages": n_msgs, "ok": ok, "seconds": round(secs, 2),
            "messages_per_sec": int(n_msgs / secs), "max_active": st["max_active"], "active_after": st["active"],
            "activations": st["activations"], "deactivations": st["deactivations"],
+           "rss_before_mb": round(base, 1), "rss_after_mb": round(rss_mb(), 1),
            "rss_delta_mb": round(rss_mb() - base, 1)}
     await orch.close()
     return out

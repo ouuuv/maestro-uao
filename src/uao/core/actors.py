@@ -8,10 +8,18 @@ id (``"support-agent/customer-42"``). Instances:
   ``max_active`` (LRU) -- their state is persisted to the :class:`StateStore`;
 * process messages **one at a time** (per-instance lock), so an agent's state
   can never be corrupted by concurrent writers;
-* cost zero RAM/CPU while inactive.
+* cost no live object while inactive -- but their persisted state is
+  retained by the :class:`StateStore`. With the default ``MemoryStore``
+  that state stays in process RAM, linear in the number of agents ever
+  touched (measured 2026-12-28: ~135 bytes/entry for ``{"n": 1}`` state,
+  no eviction; A1378-H-029). Only a disk-backed store (``SQLiteStore``)
+  moves retained state off RAM; even then RSS is not zero.
 
-So 10,000,000 addressable agents with 10,000 concurrently hot ones need only
-the memory of 10,000 small objects.
+So 10,000,000 addressable agents with 10,000 concurrently hot ones need the
+live-object memory of 10,000 small objects, plus retained state for every
+agent ever touched, wherever the store keeps it. Addressable is not
+exercised: the published scale run touched 200,000 of 1,000,000
+(A1378-H-028, see ``benchmarks/RESULTS.md``).
 """
 from __future__ import annotations
 
