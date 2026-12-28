@@ -9,6 +9,11 @@ Inputs may reference upstream outputs:
   * ``"Summarise: ${fetch.output.text}"``  -> string interpolation
 ``for_each`` fans a task out over a list produced upstream (bounded by
 ``max_parallel``), which is how a single plan can drive millions of calls.
+
+A task's ``actor`` names a virtual-agent instance. On the authenticated
+API path it must be the submitting principal's own instance (or omitted,
+meaning the principal); naming another user's instance is refused
+(A1378-H-001). Trusted host code may still address named shared agents.
 """
 from __future__ import annotations
 

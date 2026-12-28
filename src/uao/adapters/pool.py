@@ -30,8 +30,11 @@ class ActorConnector(Connector):
     async def invoke(self, operation: str, input: Any, ctx: InvocationContext) -> Any:
         if self.runtime is None:
             raise UAOError(ErrorCategory.PERMANENT_FAILURE, "actor runtime not attached", retryable=False)
-        actor_id = ctx.actor_id or (input.get("actor_id") if isinstance(input, dict) else None)
-        if not actor_id:
+        # A1378-H-001: the instance id comes from the bound invocation
+        # context only. input.actor_id is caller-declared data and must
+        # never select another user's agent state.
+        actor_id = ctx.actor_id
+        if type(actor_id) is not str or not actor_id:
             raise UAOError(ErrorCategory.INVALID_INPUT, "actor capability requires an actor id", retryable=False)
         factory = self.factory
         if not (isinstance(factory, type) and issubclass(factory, VirtualAgent)) and not callable(factory):

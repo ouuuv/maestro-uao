@@ -87,7 +87,22 @@ Read/control paths after creation are tenant-filtered (A23-H-003): workflow
 lists, events and pending approvals show only the token tenant's, and a
 workflow or approval id belonging to another tenant answers 404 -- never
 403 -- so its existence is not revealed; resume checks the tenant before
-resuming.
+resuming. Inside a tenant a workflow run is owned by its submitting
+actor (A1378-H-001): another actor's workflow id answers the same 404
+on read/cancel/resume and on an idempotent-submit collision, lists show
+only the caller's own runs, and a task's ``spec.actor`` must name the
+caller's own virtual-agent instance (or be omitted, meaning the
+caller) -- naming another user's instance, or smuggling
+``input.actor_id``, never reaches that user's agent state. A
+trusted-host or pre-fix run whose plan reached a foreign instance is
+likewise not exposed through the API, and resuming such a checkpoint
+is refused before stored outputs are delivered. Events and pending
+approvals remain tenant-plane audit/decision surfaces -- another
+actor's plan goal is redacted from events and approval
+``input_digest`` is never shown -- and /stats counts remain tenant
+aggregates. One declared residual: submitting an id that already
+exists answers 404 while a fresh id answers 202, so existence (never
+owner or content) of a workflow id is observable inside a tenant.
 
 High-risk ``/invoke`` approval (A200-M-01): the first call answers
 ``needs_approval`` with the server-issued ``approval_id`` in provenance;
@@ -210,7 +225,7 @@ import time
 import urllib.parse
 from typing import Any, Callable, Iterable
 
-from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator
+from ..core.orchestrator import APPROVAL_ID_RE, Orchestrator, workflow_visible_to
 from ..core.registry import Query
 from ..core.scopes import (ALL_SCOPES, APPROVAL_DECIDE, CAPABILITY_ACTIVATE,
                            CAPABILITY_WRITE, INVOKE, READ, STATS_READ)
@@ -292,6 +307,16 @@ def required_scope(method: str, parts: list[str],
     if parts == ["events"]:
         return READ
     return None
+
+
+def _approval_public(approval: Any) -> dict[str, Any]:
+    """Approval as the API shows it: never the request ``input_digest``
+    -- a deterministic hash of another user's input is an offline
+    guessing oracle for low-entropy inputs (A1378-H-001). The
+    server-issued approval id is the handle a caller needs."""
+    d = approval.to_dict()
+    d.pop("input_digest", None)
+    return d
 
 
 def _core_gated(method: str, parts: list[str]) -> bool:
@@ -1243,30 +1268,35 @@ class APIServer:
                         await run.done.wait()
                     return 202, run.to_dict(include_plan=False), "application/json", {}
                 if len(parts) == 1:
-                    own = [r for r in o.runs() if r.tenant == tenant]
+                    own = [r for r in o.runs()
+                           if workflow_visible_to(r, tenant, actor)]
                     return 200, {"items": [{"id": r.id, "status": r.status.value, "goal": r.plan.goal}
                                            for r in own[-500:]]}, "application/json", {}
                 run = o.get_run(parts[1])
                 if len(parts) == 3 and parts[2] == "resume" and method == "POST":
-                    # Tenant check before resuming, from the live run or its
-                    # checkpoint; another tenant's id is 404, not 403.
-                    owner = run.tenant if run is not None else (
-                        (o.store.get("workflow", parts[1]) or {}).get("tenant"))
-                    if owner != tenant:
+                    # Owner check before resuming, from the live run or
+                    # its checkpoint; another tenant's or another
+                    # actor's id is 404, not 403 (A1378-H-001).
+                    snap = o.store.get("workflow", parts[1]) or {}
+                    owner = (run.tenant, run.actor) if run is not None else (
+                        snap.get("tenant"), snap.get("actor"))
+                    if owner != (tenant, actor):
                         return 404, {"error": "workflow not found"}, "application/json", {}
-                    run = await o.resume(parts[1])
+                    run = await o.resume(parts[1], actor=actor, tenant=tenant,
+                                         scopes=scopes)
                     return 202, run.to_dict(include_plan=False), "application/json", {}
-                if run is None or run.tenant != tenant:
+                if run is None or not workflow_visible_to(run, tenant, actor):
                     return 404, {"error": "workflow not found"}, "application/json", {}
                 if len(parts) == 2:
                     return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json", {}
                 if parts[2] == "cancel" and method == "POST":
-                    return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json", {}
+                    return 200, {"canceled": await o.cancel(
+                        parts[1], actor, tenant=tenant, scopes=scopes)}, "application/json", {}
             if parts == ["approvals"]:
                 if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
                     return 405, {"error": "method not allowed: GET /approvals lists pending, "
                                           "POST /approvals/{id} decides"}, "application/json", {}
-                return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")
+                return 200, {"items": [_approval_public(a) for a in o.policy.approvals("PENDING")
                                        if a.tenant == tenant]}, "application/json", {}
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
                 if not isinstance(data.get("grant"), bool):
@@ -1279,7 +1309,7 @@ class APIServer:
                     return 404, {"error": "approval not found"}, "application/json", {}
                 o.approve(parts[1], actor, data["grant"], data.get("ttl", 3600),
                           scopes=scopes)
-                return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json", {}
+                return 200, _approval_public(o.policy.get_approval(parts[1])), "application/json", {}
             if parts == ["events"]:
                 n = min(int(qs.get("n", 100)), 5000)
                 evs = []
@@ -1294,7 +1324,17 @@ class APIServer:
                     if len(evs) >= n:
                         break
                 evs.reverse()
-                return 200, {"items": [e.to_dict() for e in evs]}, "application/json", {}
+                items = []
+                for e in evs:
+                    d = e.to_dict()
+                    if e.actor != actor and isinstance(d.get("data"), dict) \
+                            and "goal" in d["data"]:
+                        # The plan goal is user content, not audit
+                        # metadata: only its owner reads it back
+                        # (A1378-H-001). Copy, never mutate the log.
+                        d = {**d, "data": {**d["data"], "goal": None}}
+                    items.append(d)
+                return 200, {"items": items}, "application/json", {}
             return 404, {"error": "not found"}, "application/json", {}
         except UAOError as e:
             code = {"SECURITY_BLOCK": 403, "AUTHORIZATION": 403, "RATE_LIMITED": 429}.get(e.category.value, 400)

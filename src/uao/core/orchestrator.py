@@ -58,6 +58,79 @@ MAX_IDEMPOTENCY_KEY = 255
 APPROVAL_ID_RE = re.compile(r"^apr_[A-Za-z0-9_-]{1,64}$")
 
 
+def _foreign_actor_id_ref(obj: Any, actor: str) -> bool:
+    """True if ``obj`` (task input/for_each/when, workflow inputs)
+    carries an ``actor_id`` naming someone other than ``actor`` -- the
+    pre-fix smuggling path into another user's agent state. Iterative
+    and cycle-safe; only string values count (a ``$ref`` dict was never
+    a usable instance id)."""
+    stack, seen = [obj], set()
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            ref = cur.get("actor_id")
+            if isinstance(ref, str) and ref != actor:
+                return True
+            stack.extend(cur.values())
+        elif isinstance(cur, (list, tuple)):
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            stack.extend(cur)
+    return False
+
+
+def plan_has_foreign_actor_ref(plan: Plan, actor: str,
+                               inputs: Any = None) -> bool:
+    """True if a plan could have reached an agent instance other than
+    ``actor``'s: a foreign ``spec.actor`` or a smuggled
+    ``input.actor_id`` (A1378-H-001 legacy/host-run provenance)."""
+    if _foreign_actor_id_ref(inputs, actor):
+        return True
+    return any(
+        (spec.actor is not None and spec.actor != actor)
+        or _foreign_actor_id_ref(spec.input, actor)
+        or _foreign_actor_id_ref(spec.for_each, actor)
+        or _foreign_actor_id_ref(spec.when, actor)
+        for spec in plan.tasks.values())
+
+
+def raw_plan_has_foreign_actor_ref(plan: Any, actor: str,
+                                   inputs: Any = None) -> bool:
+    """``plan_has_foreign_actor_ref`` for a checkpoint's raw plan dict,
+    without trusting it enough to build a Plan first."""
+    if _foreign_actor_id_ref(inputs, actor):
+        return True
+    if not isinstance(plan, dict):
+        return True  # unparseable provenance: fail closed
+    for task in plan.get("tasks") or []:
+        if not isinstance(task, dict):
+            return True
+        named = task.get("actor")
+        if named is not None and named != actor:
+            return True
+        if _foreign_actor_id_ref(task.get("input"), actor) \
+                or _foreign_actor_id_ref(task.get("for_each"), actor) \
+                or _foreign_actor_id_ref(task.get("when"), actor):
+            return True
+    return False
+
+
+def workflow_visible_to(run: WorkflowRun, tenant: str, actor: str) -> bool:
+    """API visibility of a run (A1378-H-001): owned by (tenant, actor),
+    and a non-principal-bound (trusted-host or legacy) run whose plan
+    reached a foreign agent instance is not exposed through the API
+    even to its attributed actor -- its derived outputs may carry
+    another user's agent state. Host code keeps full access."""
+    if run.tenant != tenant or run.actor != actor:
+        return False
+    return run.principal_bound or not plan_has_foreign_actor_ref(
+        run.plan, run.actor, run.inputs)
+
+
 def _scope_task_component(scope: str | None) -> str | None:
     """Bare task component of a qualified approval scope, for event
     attribution; ``None`` for a direct (unscoped) approval."""
@@ -194,6 +267,12 @@ class WorkflowRun:
     deadline: float | None = None
     error: str | None = None
     result: dict[str, Any] = field(default_factory=dict)
+    #: True when submitted through the authenticated (scoped) path: the
+    #: virtual-agent instance is then bound to ``actor`` at execution
+    #: too, so a plan mutated after submit cannot redirect a task to
+    #: another user's agent state (A1378-H-001). Trusted host runs
+    #: (``scopes=None``) keep named shared agents.
+    principal_bound: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
     runner: asyncio.Task[Any] | None = None
 
@@ -202,7 +281,7 @@ class WorkflowRun:
                              "status": self.status.value, "trace_id": self.trace_id,
                              "created_at": self.created_at, "ended_at": self.ended_at,
                              "deadline": self.deadline, "error": self.error, "inputs": self.inputs,
-                             "result": self.result,
+                             "result": self.result, "principal_bound": self.principal_bound,
                              "tasks": {k: t.to_dict() for k, t in self.tasks.items()}}
         if include_plan:
             d["plan"] = self.plan.to_dict()
@@ -249,6 +328,30 @@ class Orchestrator:
         return self.registry.register(manifest, factory=factory, activate=activate,
                                       owner_tenant=owner_tenant, actor=actor)
 
+    # ================================================================ actor binding
+    def _actor_mismatch(self, tenant: str, actor: str, subject: str,
+                        action: str, task_id: str | None = None) -> UAOError:
+        """A1378-H-001: refuse a caller-declared agent instance that is
+        not the authenticated principal's own. The audit event is
+        attributed to the attempter and never echoes the foreign name
+        into the tenant event plane; the refusal is identical whether
+        or not that name exists, so it confirms nothing."""
+        data: dict[str, Any] = {"action": action}
+        if task_id is not None:
+            data["task_id"] = task_id
+        self.events.emit("security.actor_denied", "uao.orchestrator", subject,
+                         tenant=tenant, actor=actor, task_id=task_id, data=data)
+        return UAOError(ErrorCategory.AUTHORIZATION,
+                        "actor instance is bound to the authenticated principal",
+                        code="actor_mismatch", retryable=False)
+
+    def _check_plan_actor_binding(self, plan: Plan, tenant: str, actor: str,
+                                  subject: str) -> None:
+        for spec in plan.tasks.values():
+            if spec.actor is not None and spec.actor != actor:
+                raise self._actor_mismatch(tenant, actor, subject,
+                                           "workflow_submit", spec.id)
+
     # ================================================================ delegation engine
     async def invoke(self, capability: str | None = None, operation: str = "run", input: Any = None, *,
                      query: Query | None = None, tenant: str = "default", actor: str = "user",
@@ -292,6 +395,16 @@ class Orchestrator:
                     data={"action": "invoke", "required_scope": INVOKE,
                           "operation": operation})
                 raise
+        if scopes is not None:
+            # A1378-H-001: on the authenticated path the agent instance
+            # is the principal's own -- a caller-declared actor_id naming
+            # someone else is refused, and an omitted one defaults to
+            # the principal (never to input.actor_id). The trusted host
+            # path (scopes=None) may still address named shared agents.
+            if actor_id is None:
+                actor_id = actor
+            elif actor_id != actor:
+                raise self._actor_mismatch(tenant, actor, capability or "?", "invoke")
         if approval_id is not None and (not isinstance(approval_id, str)
                                         or not APPROVAL_ID_RE.match(approval_id)):
             raise UAOError(ErrorCategory.INVALID_INPUT,
@@ -319,9 +432,14 @@ class Orchestrator:
                                f"idempotency_key must be a string of at most "
                                f"{MAX_IDEMPOTENCY_KEY} characters",
                                code="invalid_idempotency_key", retryable=False)
-            # Length-prefixed tenant scope: "a:b"+"c" must not collide with
-            # "a"+"b:c" across tenants.
-            scoped = f"{len(tenant)}:{tenant}:{idempotency_key}"
+            # Length-prefixed tenant+actor scope: "a:b"+"c" must not
+            # collide with "a"+"b:c", and one actor's key must never
+            # replay another actor's cached envelope inside a tenant
+            # (A1378-H-001). The fingerprint below also binds both
+            # identities, so a non-string host actor cannot collide
+            # with its string form.
+            scoped = (f"{len(tenant)}:{tenant}:{len(str(actor))}:{actor}:"
+                      f"{idempotency_key}")
             if query is not None:
                 query.tags = list(query.tags or ())
                 query.any_tags = list(query.any_tags or ())
@@ -343,7 +461,10 @@ class Orchestrator:
                 # output_schema would bypass its validation, and context /
                 # fallback change what executes.
                 context=context or {}, output_schema=output_schema or None,
-                fallback=fallback)
+                # (actor, actor_id) pair: the scoped key stringifies the
+                # actor, so the type-tagged fingerprint must still tell
+                # a host actor 123 from "123".
+                fallback=fallback, actor_id=[actor, actor_id])
             try:
                 return await self.idem.run(
                     scoped, lambda: self._delegate(idempotency_key=scoped, **kw),
@@ -689,24 +810,41 @@ class Orchestrator:
                 raise
         p = plan if isinstance(plan, Plan) else Plan.from_dict(plan, max_tasks=self.config.max_plan_tasks)
         wid = workflow_id or new_id("wf_")
+        if scopes is not None:
+            # A1378-H-001: refuse a foreign spec.actor before any run,
+            # approval or agent state exists -- and before the id
+            # collision check, so the refusal reveals nothing about
+            # whether the id exists. Trusted host submission
+            # (scopes=None) keeps named shared agents.
+            self._check_plan_actor_binding(p, tenant, actor, wid)
         existing = self._runs.get(wid)
         if existing is not None:
-            if existing.tenant != tenant:
-                # A238-C-001: ids are one global space and same-tenant
-                # resubmit is idempotent, but a cross-tenant collision
-                # must never return (or reveal) the other tenant's run.
+            if existing.tenant != tenant or (
+                    scopes is not None
+                    and not workflow_visible_to(existing, tenant, actor)):
+                # A238-C-001: ids are one global space and same-owner
+                # resubmit is idempotent, but a collision with another
+                # tenant's -- or, on the authenticated path, another
+                # actor's or a foreign-agent host run's (A1378-H-001)
+                # -- run must never return (or reveal) that run.
                 raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
                                code="workflow_not_found", retryable=False)
             return existing  # idempotent submit
         if workflow_id:
             snap = self.store.get("workflow", wid)
-            if snap is not None and snap.get("tenant") != tenant:
+            if snap is not None and (snap.get("tenant") != tenant or (
+                    scopes is not None and (
+                        snap.get("actor") != actor
+                        or (not snap.get("principal_bound")
+                            and raw_plan_has_foreign_actor_ref(
+                                snap.get("plan"), actor, snap.get("inputs")))))):
                 # Same collision against a checkpoint (post-restart): do
-                # not overwrite or read another tenant's checkpoint.
+                # not overwrite or read another owner's checkpoint.
                 raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
                                code="workflow_not_found", retryable=False)
         run = WorkflowRun(wid, p, tenant, actor, inputs or {},
-                          deadline=(time.time() + deadline) if deadline else None)
+                          deadline=(time.time() + deadline) if deadline else None,
+                          principal_bound=scopes is not None)
         for tid in p.order:
             run.tasks[tid] = TaskState(tid)
         self._runs[wid] = run
@@ -738,10 +876,15 @@ class Orchestrator:
     def runs(self) -> list[WorkflowRun]:
         return list(self._runs.values())
 
-    async def cancel(self, workflow_id: str, actor: str = "user") -> bool:
+    async def cancel(self, workflow_id: str, actor: str = "user",
+                     tenant: str | None = None,
+                     scopes: frozenset[str] | None = None) -> bool:
         run = self._runs.get(workflow_id)
         if run is None or run.status in (WorkflowStatus.SUCCEEDED, WorkflowStatus.FAILED, WorkflowStatus.CANCELED):
             return False
+        if scopes is not None and (
+                tenant is None or not workflow_visible_to(run, tenant, actor)):
+            return False  # another owner's run: as missing (A1378-H-001)
         self.events.emit("workflow.cancel_requested", "uao.orchestrator", workflow_id, workflow_id=workflow_id,
                          tenant=run.tenant, actor=actor)
         if run.runner:
@@ -752,16 +895,51 @@ class Orchestrator:
                 pass
         return True
 
-    async def resume(self, workflow_id: str) -> WorkflowRun:
-        """Resume a checkpointed workflow: finished tasks keep their outputs, the rest re-run."""
+    async def resume(self, workflow_id: str, actor: str | None = None,
+                     tenant: str | None = None,
+                     scopes: frozenset[str] | None = None) -> WorkflowRun:
+        """Resume a checkpointed workflow: finished tasks keep their outputs, the rest re-run.
+
+        On the authenticated path (``scopes`` given, with the caller's
+        ``tenant`` and ``actor``) the checkpoint is owned by
+        (tenant, actor): another owner's id answers
+        ``workflow_not_found`` exactly as a missing one, and a pre-fix
+        or host checkpoint whose plan reached a foreign agent instance
+        (``spec.actor`` or smuggled ``input.actor_id``) is refused
+        before any task re-executes or any stored output is delivered
+        (A1378-H-001)."""
         if workflow_id in self._runs and not self._runs[workflow_id].done.is_set():
-            return self._runs[workflow_id]
+            live = self._runs[workflow_id]
+            if scopes is not None and (
+                    tenant is None or actor is None
+                    or not workflow_visible_to(live, tenant, actor)):
+                raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                               code="workflow_not_found", retryable=False)
+            return live
         snap = self.store.get("workflow", workflow_id)
         if snap is None:
             raise UAOError(ErrorCategory.PERMANENT_FAILURE, f"no checkpoint for {workflow_id}", retryable=False)
+        if scopes is not None and (tenant is None or actor is None
+                                   or snap.get("tenant") != tenant
+                                   or snap.get("actor") != actor):
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE, "workflow not found",
+                           code="workflow_not_found", retryable=False)
+        if scopes is not None and not snap.get("principal_bound") \
+                and raw_plan_has_foreign_actor_ref(
+                    snap.get("plan"), snap.get("actor"), snap.get("inputs")):
+            # Legacy/host checkpoint: stored SUCCEEDED outputs may
+            # already carry another user's agent state; refuse before
+            # delivering or reusing any of them.
+            raise self._actor_mismatch(snap["tenant"], snap["actor"],
+                                       workflow_id, "workflow_resume")
         plan = Plan.from_dict(snap["plan"], max_tasks=self.config.max_plan_tasks)
+        principal_bound = bool(snap.get("principal_bound")) or scopes is not None
+        if principal_bound:
+            self._check_plan_actor_binding(plan, snap["tenant"], snap["actor"],
+                                           workflow_id)
         run = WorkflowRun(workflow_id, plan, snap["tenant"], snap["actor"], snap.get("inputs") or {},
-                          trace_id=snap["trace_id"], deadline=snap.get("deadline"))
+                          trace_id=snap["trace_id"], deadline=snap.get("deadline"),
+                          principal_bound=principal_bound)
         for tid in plan.order:
             ts = TaskState(tid)
             old = snap["tasks"].get(tid)
@@ -923,6 +1101,16 @@ class Orchestrator:
             return None, UAOError(ErrorCategory.TIMEOUT, "workflow deadline exceeded",
                                   retryable=False).info()
         timeout = min(x for x in (spec.timeout, remaining) if x) if (spec.timeout or remaining) else None
+        # A1378-H-001 execution gate: a principal-bound run's agent
+        # instance is the submitter's own, re-checked here so a plan
+        # mutated after submit (or a resumed legacy checkpoint) cannot
+        # redirect the task. An omitted spec.actor means the submitter
+        # on every path -- never input.actor_id.
+        if run.principal_bound and spec.actor is not None and spec.actor != run.actor:
+            return None, self._actor_mismatch(run.tenant, run.actor, run.id,
+                                              "workflow_execute", ts.id).info()
+        effective_actor_id = run.actor if run.principal_bound else (
+            spec.actor if spec.actor is not None else run.actor)
         # Local handle: for_each items share ts, so ts.approval_id alone
         # would race; each item echoes its own approval (A200-M-01 A14).
         approval_id: str | None = None
@@ -931,7 +1119,8 @@ class Orchestrator:
                                     actor=run.actor, workflow_id=run.id, task_id=ts.id,
                                     idempotency_key=f"{run.id}:{idem_suffix}", timeout=timeout,
                                     max_attempts=spec.max_attempts, output_schema=spec.output_schema,
-                                    fallback=spec.fallback, trace_id=run.trace_id, actor_id=spec.actor,
+                                    fallback=spec.fallback, trace_id=run.trace_id,
+                                    actor_id=effective_actor_id,
                                     approval_id=approval_id, _scope_suffix=idem_suffix)
             ts.attempt += int(env.provenance.get("attempts", 1))
             ts.capability_key = env.provenance.get("capability_key", ts.capability_key)
