@@ -141,17 +141,21 @@ def test_sandbox_tmpfs_write_over_memory_budget_fails():
     # each file stays under the 16 MiB RLIMIT_FSIZE, so only the tmpfs
     # size bound can stop the total (pre-fix this succeeded in full).
     script = ("set -e; i=0; while [ $i -lt 10 ]; do "
-              "dd if=/dev/zero of=/tmp/f$i bs=1048576 count=15 2>/dev/null; "
-              "i=$((i+1)); done; echo WROTE_ALL")
+              + "dd if=/dev/zero of=/tmp/f$i bs=1048576 count=15 2>/dev/null; "
+              + "i=$((i+1)); done; echo WROTE_ALL")
     r = sandbox(_Ctx({"argv": ["/bin/sh", "-c", script], "memory_mb": 128,
                       "timeout_s": 30}))
     assert "WROTE_ALL" not in r["stdout"] and r["exit_code"] != 0
-    # a write inside the budget still works
+    # a write inside the budget still works; the touch probes are
+    # expected to fail (remount-ro), so each is `|| true` -- without it
+    # the script's exit status is the last touch's failure (1) and the
+    # exit_code == 0 assert below fails exactly where bwrap works
+    # (CI), while passing locally where this test skips.
     r = sandbox(_Ctx({"argv": ["/bin/sh", "-c",
                                "dd if=/dev/zero of=/tmp/ok bs=1048576 count=8 "
-                               "2>/dev/null && echo WROTE_OK; "
-                               "touch /evil 2>/dev/null && echo ROOT_WRITABLE; "
-                               "touch /dev/evil 2>/dev/null && echo DEV_WRITABLE"],
+                               + "2>/dev/null && echo WROTE_OK; "
+                               + "touch /evil 2>/dev/null && echo ROOT_WRITABLE || true; "
+                               + "touch /dev/evil 2>/dev/null && echo DEV_WRITABLE || true"],
                       "memory_mb": 128, "timeout_s": 30}))
     assert "WROTE_OK" in r["stdout"] and r["exit_code"] == 0
     assert "ROOT_WRITABLE" not in r["stdout"]

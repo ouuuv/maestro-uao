@@ -1,6 +1,6 @@
 """A121-F-012: fixed ceiling on skipped tests, enforced in the existing CI.
 
-The 13 skipped tests on main (PostgreSQL, bwrap, mTLS, split-brain and
+The 14 skipped tests on main (PostgreSQL, bwrap, mTLS, split-brain and
 friends) are declared UNTESTED_GATE items: known by name, but until now
 nothing failed if their number grew, so a new skip could hide a gate
 silently. This module is the gate:
@@ -10,10 +10,10 @@ silently. This module is the gate:
   under CI (the existing jobs already run ``pytest -q``) exits nonzero
   when the count exceeds ``MAX_SKIPPED``. No workflow change is needed
   for this enforcement. The ceiling is calibrated to the CI ``test``
-  job (13 skipped there); a local run without PostgreSQL/bwrap/
+  job (14 skipped there); a local run without PostgreSQL/bwrap/
   Playwright legitimately skips more (18 measured 2026-12-27), so
   locally the gate announces but does not fail -- the directive's
-  criterion is that CI fails above 13.
+  criterion is that CI fails above 14.
 * The same file is a CLI (``python tools/skip_gate.py check --skipped N``
   or ``--junitxml PATH``) so an explicit workflow step can enforce the
   identical ceiling; see the owner workflow patch declared in the PR.
@@ -32,8 +32,12 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# Fixed ceiling (A121-F-012): CI fails when skipped > 13.
-MAX_SKIPPED = 13
+# Fixed ceiling (A121-F-012): CI fails when skipped > 14.
+# Owner decision 2026-12-28 raised 13 -> 14 for one named skip:
+# test_sandbox_tmpfs_write_over_memory_budget_fails (A1378-H-008),
+# a real-bwrap end-to-end test that runs in distributed-postgres
+# and skips only where bwrap is absent (the CI test job).
+MAX_SKIPPED = 14
 
 _skipped_nodeids: set[str] = set()
 

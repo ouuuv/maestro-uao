@@ -49,9 +49,9 @@ def test_skip_cap_is_the_fixed_ceiling():
         import skip_gate
     finally:
         sys.path.remove(str(ROOT / "tools"))
-    assert skip_gate.MAX_SKIPPED == 13
-    assert skip_gate.evaluate(13)[0] is True
-    assert skip_gate.evaluate(14)[0] is False
+    assert skip_gate.MAX_SKIPPED == 14
+    assert skip_gate.evaluate(14)[0] is True
+    assert skip_gate.evaluate(15)[0] is False
     assert skip_gate.evaluate(0)[0] is True
     # Fail closed on nonsense instead of comparing as "under the cap".
     for bad in (-1, True, "13", None, 13.0):
@@ -59,23 +59,23 @@ def test_skip_cap_is_the_fixed_ceiling():
 
 
 def test_skip_gate_cli_at_and_over_cap():
-    at = _run_tool("check", "--skipped", "13")
+    at = _run_tool("check", "--skipped", "14")
     assert at.returncode == 0, at.stdout + at.stderr
-    assert "skipped=13" in at.stdout and "cap=13" in at.stdout
-    over = _run_tool("check", "--skipped", "14")
+    assert "skipped=14" in at.stdout and "cap=14" in at.stdout
+    over = _run_tool("check", "--skipped", "15")
     assert over.returncode == 1
-    assert "skipped=14" in over.stdout + over.stderr
+    assert "skipped=15" in over.stdout + over.stderr
     assert _run_tool("check", "--skipped", "-1").returncode != 0
 
 
 def test_skip_gate_cli_reads_junitxml_and_fails_closed(tmp_path):
     report = tmp_path / "junit.xml"
     report.write_text(
-        '<testsuites><testsuite skipped="10"/><testsuite skipped="4"/>'
+        '<testsuites><testsuite skipped="10"/><testsuite skipped="5"/>'
         "</testsuites>", encoding="utf-8")
     result = _run_tool("check", "--junitxml", str(report))
-    assert result.returncode == 1  # 10 + 4 = 14 > 13
-    assert "skipped=14" in result.stdout + result.stderr
+    assert result.returncode == 1  # 10 + 5 = 15 > 14
+    assert "skipped=15" in result.stdout + result.stderr
     missing = _run_tool("check", "--junitxml", str(tmp_path / "absent.xml"))
     assert missing.returncode != 0
     corrupt = tmp_path / "corrupt.xml"
@@ -108,17 +108,17 @@ def _skips(n):
 
 
 def test_pytest_run_at_cap_passes_and_announces_count(tmp_path):
-    result = _pytest_with_gate(tmp_path, _skips(13))
+    result = _pytest_with_gate(tmp_path, _skips(14))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "skipped=13" in result.stdout and "cap=13" in result.stdout
+    assert "skipped=14" in result.stdout and "cap=14" in result.stdout
 
 
 def test_pytest_run_over_cap_fails(tmp_path):
     # The F-012 regression: one dummy skip over the ceiling fails the run
     # even though every test itself "passed" (skipped).
-    result = _pytest_with_gate(tmp_path, _skips(14))
+    result = _pytest_with_gate(tmp_path, _skips(15))
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "skipped=14" in result.stdout
+    assert "skipped=15" in result.stdout
     assert "FAILED" in result.stdout
 
 
@@ -127,37 +127,37 @@ def test_over_cap_locally_announces_but_does_not_fail(tmp_path):
     # legitimately skips more. It must still announce the count.
     result = _pytest_with_gate(tmp_path, _skips(18), ci=False)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "skipped=18" in result.stdout and "cap=13" in result.stdout
+    assert "skipped=18" in result.stdout and "cap=14" in result.stdout
 
 
 def test_fixture_skip_counts_toward_cap(tmp_path):
-    body = _skips(13) + (
+    body = _skips(14) + (
         "\n@pytest.fixture\ndef _gate():\n"
         "    pytest.skip('untested gate')\n\n"
         "def test_needs_gate(_gate):\n    pass\n")
     result = _pytest_with_gate(tmp_path, body)
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "skipped=14" in result.stdout
+    assert "skipped=15" in result.stdout
 
 
 def test_xfail_is_not_a_hidden_skip(tmp_path):
-    body = _skips(13) + (
+    body = _skips(14) + (
         "\n@pytest.mark.xfail(reason='declared')\n"
         "def test_declared_xfail():\n    assert False\n")
     result = _pytest_with_gate(tmp_path, body)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "skipped=13" in result.stdout
+    assert "skipped=14" in result.stdout
 
 
 def test_collection_skip_counts_toward_cap(tmp_path):
     # A module-level importorskip in a sibling module counts as one
-    # skipped gate on top of the 13 in the main module.
+    # skipped gate on top of the 14 in the main module.
     result = _pytest_with_gate(
-        tmp_path, _skips(13),
+        tmp_path, _skips(14),
         extra={"test_sibling.py":
                "import pytest\npytest.importorskip('no_such_module_a121')\n"})
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "skipped=14" in result.stdout
+    assert "skipped=15" in result.stdout
 
 
 # --- F-014: .coverage untracked + gitignored, floors never decrease ----------
