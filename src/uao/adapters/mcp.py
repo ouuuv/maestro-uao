@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import sys
 from typing import Any
@@ -17,6 +18,8 @@ from typing import Any
 from ..core.manifest import Manifest, parse_manifest
 from ..core.types import ErrorCategory, InvocationContext, UAOError
 from .base import Connector, redact, register_protocol
+
+log = logging.getLogger("uao.adapters.mcp")
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -92,9 +95,16 @@ class MCPStdioConnector(Connector):
                 fut = self._pending.pop(msg.get("id"), None) if "id" in msg else None
                 if fut and not fut.done():
                     if "error" in msg:
-                        fut.set_exception(UAOError(ErrorCategory.PERMANENT_FAILURE,
-                                                   redact(f"MCP error: {msg['error'].get('message')}"),
-                                                   retryable=False))
+                        err = msg["error"] if isinstance(msg["error"], dict) else {}
+                        code = err.get("code")
+                        # A1378-M-019: server text to the operator log only.
+                        log.warning("MCP server error %r: %s", code,
+                                    redact(str(err.get("message"))[:500]))
+                        fut.set_exception(UAOError(
+                            ErrorCategory.PERMANENT_FAILURE,
+                            f"MCP error {code}" if isinstance(code, int)
+                            and not isinstance(code, bool) else "MCP error",
+                            retryable=False))
                     else:
                         fut.set_result(msg.get("result"))
         finally:
@@ -141,8 +151,14 @@ class MCPStdioConnector(Connector):
         res = await self._call("tools/call", {"name": operation, "arguments": input or {}}, timeout)
         res = res or {}
         if res.get("isError"):
-            text = " ".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
-            raise UAOError(ErrorCategory.PERMANENT_FAILURE, redact(f"tool error: {text[:300]}"), retryable=False)
+            text = " ".join(c.get("text", "") for c in res.get("content", [])
+                            if isinstance(c, dict) and c.get("type") == "text")
+            # A1378-M-019: tool error text is remote-server body; the
+            # operator log keeps the redacted diagnostic, safe_message
+            # carries none of it.
+            log.warning("MCP tool error: %s", redact(text[:300]))
+            raise UAOError(ErrorCategory.PERMANENT_FAILURE, "tool error",
+                           retryable=False)
         if "structuredContent" in res:
             return res["structuredContent"]
         texts = [c.get("text", "") for c in res.get("content", []) if c.get("type") == "text"]

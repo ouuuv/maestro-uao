@@ -91,7 +91,7 @@ record concerns the core HTTP API only and does not change it.
 
 - Add the scope field to every existing token entry before upgrading;
   startup refuses the old form rather than guessing. Example:
-  `change-me:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read`.
+  `<generate-a-random-token>:admin:default:read+invoke+capability:write+capability:activate+approval:decide+stats:read` (placeholder only -- generate a fresh random secret, never deploy an example token; A1378-M-020).
   Grant each client only the scopes it needs (an invoke-only client:
   `read+invoke`).
 - Correct manifests below the risk floor before re-registering them by

@@ -159,9 +159,13 @@ def create_api_token(db: Database, *, token_id: str, tenant_id: str, principal: 
 
 
 def authenticate(db: Database, header: str | None) -> Principal:
-    if not header or not header.startswith("Bearer "):
+    # Scheme is case-insensitive (RFC 9110, A1378-M-009), matching the
+    # kernel API; exactly one space separates it from the token, whose
+    # value stays exact (looked up by hash, never case-folded).
+    scheme, sep, token = (header or "").partition(" ")
+    if not sep or scheme.lower() != "bearer" or not token.strip():
         raise AuthError(401, "unauthenticated", "missing bearer token")
-    token = header[7:].strip()
+    token = token.strip()
     h = token_hash(token)
     now = time.time()
     if token.startswith("uaon_"):

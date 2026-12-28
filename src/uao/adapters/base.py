@@ -149,8 +149,22 @@ class SecretResolver:
                        code="credential_ref_invalid", retryable=False)
 
 
-_REDACT = re.compile(r"(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|Bearer\s+[A-Za-z0-9._\-]+|"
-                     r"AKIA[0-9A-Z]{16}|(?i:(?:api[_-]?key|token|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+)")
+_REDACT = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{16}|"
+    r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|"
+    # Credential-shaped values only: a scheme word followed by prose
+    # ("basic authentication failed", "the bearer of this note") is not
+    # a credential, and redact also gates inline-secret rejection in
+    # the distributed plane, so over-matching rejects legitimate input.
+    r"(?i:bearer)(?:\s*:\s*|\s+)[A-Za-z0-9._\-+/=~%:]{8,}|"
+    r"(?i:authorization)\s*[:=]\s*(?i:basic)(?:\s*:\s*|\s+)[A-Za-z0-9+/=]{4,}|"
+    r"(?i:basic)(?:\s*:\s*|\s+)(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{8,}|"
+    r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)|"
+    r"(?i:x-api-key)\s+(?=[A-Za-z0-9._\-+/=]*[0-9])[A-Za-z0-9._\-+/=]{8,}|"
+    r"(?i:(?:cookie|session(?:[_-]?id)?)\s*[:=]\s*)"
+    r"(?=[A-Za-z0-9._\-+/=]*[0-9])[A-Za-z0-9._\-+/=]{8,}|"
+    r"(?i:(?:api[_-]?key|token|password|passwd|secret|"
+    r"aws[_-]?secret[_-]?access[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+)")
 
 
 def redact(text: str) -> str:

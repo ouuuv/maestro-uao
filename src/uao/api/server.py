@@ -107,11 +107,31 @@ executed. ``task_id`` in the body is not accepted as an approval scope
 (it cannot consume a grant); only the server-issued handle can. A
 malformed ``approval_id`` (non-string, wrong shape, over-long) is 400. Capabilities are a shared catalog: entries whose manifest
 ``permissions.tenants`` restricts them to other tenants are hidden (404 by
-key). ``/stats`` counts attributable to a tenant (workflows, pending
-approvals, visible capabilities) are tenant-scoped, while pool/inflight/
-event-sequence figures and ``/metrics`` remain global operational
-aggregates with no tenant labels -- that is a deliberate decision, not an
-oversight; per-tenant metrics would need tenant labels, a separate change.
+key). ``/stats`` in token mode returns only counts attributable to the
+caller's tenant (visible capabilities, workflows, pending approvals);
+the global operational aggregates (pool, inflight, queued, event
+sequence, idempotency entries, by_state) are not tenant-attributable and
+are omitted for token callers (A1378-M-001) -- only the anonymous
+operator principal (loopback, or the explicit ``allow_anonymous``
+escape) sees them. ``/metrics`` remains a global
+aggregate with no tenant labels under the H-007 owner decision, gated
+by ``stats:read``; per-tenant metrics would need tenant labels, a
+separate change. A known route shape with a wrong method answers 405
+with ``Allow`` (A1378-M-007); an unknown shape answers 404, and a wrong
+method on another tenant's id answers the same 405 as a missing id, so
+existence is not revealed. ``POST /workflows`` with ``"wait": true``
+waits at most ``workflow_wait_timeout`` seconds (constructor /
+``UAO_API_WORKFLOW_WAIT_TIMEOUT``, default 60; a per-request
+``wait_timeout`` may ask for less, never more) and then answers 202
+with the run's current status and ``wait_timed_out`` instead of holding
+the connection unboundedly (A1378-M-004). ``/events?n=`` and
+``/capabilities?limit=`` must be positive integers (400 otherwise;
+values above the caps are clamped as before, A1378-M-006/M-008). The
+Authorization scheme is case-insensitive (``bearer`` works); the token
+value itself is exact and compared in constant time (A1378-M-009). A
+caller-supplied ``/invoke`` ``timeout`` is capped at
+``max_invoke_timeout`` (default 300 s, ``UAO_API_MAX_INVOKE_TIMEOUT``);
+the manifest operation timeout is registrar-declared and not capped.
 Capability lifecycle writes are owner-gated (A238-C-002, minimal RBAC):
 registering binds ``owner_tenant`` from the token's tenant (never the
 manifest's caller-declared ``owner`` label; built-in/local capabilities
@@ -303,6 +323,40 @@ def _core_gated(method: str, parts: list[str]) -> bool:
             len(parts) == 2 and parts[0] == "approvals" and method == "POST")
 
 
+_QUERY_INT_RE = re.compile(r"^[0-9]+$")
+
+
+def _query_int(raw: str) -> int | None:
+    """Strict decimal query integer, or None. ``int()`` alone accepts
+    ``+5``, ``1_0`` and non-ASCII digits; a pagination parameter has one
+    spelling (A1378-M-006/M-008). Absurd lengths refuse, not clamp."""
+    if len(raw) > 18 or not _QUERY_INT_RE.match(raw):
+        return None
+    return int(raw)
+
+
+def _allowed_methods(parts: list[str]) -> tuple[str, ...] | None:
+    """Methods a known route shape accepts, or None for an unknown shape
+    (404). A known shape with any other method is 405 + Allow
+    (A1378-M-007), decided on path shape alone -- before scope and
+    tenant checks -- so it reveals nothing about any id in the path."""
+    if parts in (["health"], ["stats"], ["metrics"], ["events"], ["approvals"]):
+        return ("GET",)
+    if parts in (["capabilities"], ["workflows"]):
+        return ("GET", "POST")
+    if len(parts) == 2 and parts[0] in ("capabilities", "workflows"):
+        return ("GET",)
+    if len(parts) == 3 and parts[0] == "capabilities" and parts[2] == "state":
+        return ("POST",)
+    if parts == ["invoke"]:
+        return ("POST",)
+    if len(parts) == 3 and parts[0] == "workflows" and parts[2] in ("cancel", "resume"):
+        return ("POST",)
+    if len(parts) == 2 and parts[0] == "approvals":
+        return ("POST",)
+    return None
+
+
 class Principal:
     """Actor, tenant and role scopes bound to one bearer token."""
 
@@ -413,6 +467,11 @@ def _parse_token_entries(
                 "';exp=<unix-seconds>' (UAO_API_TOKENS / tokens=...); "
                 "the old three-part form is refused")
         token, actor, tenant, scope_field = fields
+        if token.lower() in ("<generate-a-random-token>", "change-me"):
+            raise ValueError(
+                "example API token value refused: generate a fresh random "
+                "secret instead of deploying the documented placeholder "
+                "(A1378-M-020)")
         scopes = scope_field.split("+")
         if (not all(scopes) or len(set(scopes)) != len(scopes)
                 or not set(scopes) <= ALL_SCOPES):
@@ -496,6 +555,8 @@ class APIServer:
                  allow_insecure_token_file_permissions: bool | None = None,
                  auth_failure_limit: int | None = None,
                  auth_failure_window_s: float | None = None,
+                 workflow_wait_timeout: float | None = None,
+                 max_invoke_timeout: float | None = None,
                  clock: Callable[[], float] | None = None,
                  monotonic: Callable[[], float] | None = None):
         self.orch = orch
@@ -574,6 +635,21 @@ class APIServer:
             else _env_number("UAO_API_AUTH_FAILURE_WINDOW_S", 60.0, float),
             0.01, 86_400))
         self._auth_failures: dict[str, deque[float]] = {}
+        # A1378-M-004: cap on POST /workflows "wait": true. A per-request
+        # wait_timeout may ask for less, never more than this cap.
+        self.workflow_wait_timeout = float(_check_limit(
+            "workflow_wait_timeout",
+            workflow_wait_timeout if workflow_wait_timeout is not None
+            else _env_number("UAO_API_WORKFLOW_WAIT_TIMEOUT", 60.0, float),
+            0.01, 3600))
+        # A1378-M-004 sibling: a caller-supplied /invoke timeout may not
+        # hold a connection unboundedly either; the manifest operation
+        # timeout (registrar-declared) is not capped here.
+        self.max_invoke_timeout = float(_check_limit(
+            "max_invoke_timeout",
+            max_invoke_timeout if max_invoke_timeout is not None
+            else _env_number("UAO_API_MAX_INVOKE_TIMEOUT", 300.0, float),
+            0.01, 3600))
         # Token source: exactly one of tokens= / tokens_file= / the two
         # environment variables. Two sources at once is ambiguous about
         # which set rotation edits, so it refuses startup. An explicit
@@ -732,7 +808,8 @@ class APIServer:
                             and not getattr(reader, "_buffer", b""):
                         break  # idle keep-alive expiry: close silently
                     self._audit(r.reason, r.status, method, target, peer=peer_host)
-                    await self._send(writer, r.status, {"error": r.message}, close=True)
+                    await self._send(writer, r.status, {"error": r.message}, close=True,
+                                     head=(method == "HEAD"))
                     break
                 except (asyncio.IncompleteReadError, ConnectionError):
                     break
@@ -741,7 +818,7 @@ class APIServer:
                     method, target, headers, body, version=version, peer=peer_host)
                 close = self._wants_close(version, headers)
                 await self._send(writer, status, payload, ctype, close=close,
-                                 extra_headers=extra)
+                                 extra_headers=extra, head=(method == "HEAD"))
                 if close:
                     break
         except TimeoutError:
@@ -752,7 +829,8 @@ class APIServer:
         except Exception:
             logging.getLogger("uao.api").exception("unhandled API handler error")
             try:
-                await self._send(writer, 500, {"error": "internal error"}, close=True)
+                await self._send(writer, 500, {"error": "internal error"}, close=True,
+                                 head=(method == "HEAD"))
             except ConnectionError:
                 pass
         finally:
@@ -844,9 +922,18 @@ class APIServer:
 
     async def _send(self, w: asyncio.StreamWriter, status: int, payload: Any,
                     ctype: str = "application/json", close: bool = False,
-                    extra_headers: dict[str, str] | None = None) -> None:
-        data = payload.encode() if isinstance(payload, str) else json.dumps(
-            payload, default=str, allow_nan=False).encode()
+                    extra_headers: dict[str, str] | None = None,
+                    head: bool = False) -> None:
+        if isinstance(payload, str):
+            data = payload.encode()
+        else:
+            try:
+                data = json.dumps(payload, default=str, allow_nan=False).encode()
+            except (ValueError, TypeError):
+                # A non-finite or unserializable value from a capability
+                # must answer a clean 500, never close with no response.
+                status = 500
+                data = b'{"error": "internal error"}'
         reason = {200: "OK", 201: "Created", 202: "Accepted", 400: "Bad Request",
                   401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
                   405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict",
@@ -855,9 +942,12 @@ class APIServer:
                   500: "Internal Server Error", 503: "Service Unavailable"}.get(status, "OK")
         conn = "Connection: close\r\n" if close else ""
         extra = "".join(f"{k}: {v}\r\n" for k, v in (extra_headers or {}).items())
+        # HEAD answers carry the would-be Content-Length but no body
+        # bytes; sending them desyncs a keep-alive client's next parse.
         w.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
                 f"Content-Length: {len(data)}\r\n{conn}{extra}"
-                f"X-Content-Type-Options: nosniff\r\n\r\n".encode() + data)
+                f"X-Content-Type-Options: nosniff\r\n\r\n".encode()
+                + (b"" if head else data))
         await asyncio.wait_for(w.drain(), self.write_timeout)
 
     def _stamp_tokens_file(self) -> tuple[int, int, int, int, bytes] | None:
@@ -927,10 +1017,15 @@ class APIServer:
         self._reload_tokens_if_changed()
         if not self._token_mode:
             return Principal("local", "default", ALL_SCOPES), None
-        auth = headers.get("authorization", "")
-        if not auth.startswith("Bearer "):
+        # Scheme is case-insensitive (RFC 9110, A1378-M-009); 1*SP
+        # separates it from the token, whose value stays exact and may
+        # not itself contain a space.
+        scheme, sep, presented_token = headers.get("authorization", "").partition(" ")
+        presented_token = presented_token.lstrip(" ")
+        if not sep or scheme.lower() != "bearer" or not presented_token \
+                or " " in presented_token:
             return None, "unauthorized"
-        presented = auth[7:].encode()
+        presented = presented_token.encode()
         now = self._clock()
         matched: Principal | None = None
         expired_match = False
@@ -1080,12 +1175,18 @@ class APIServer:
                      ) -> tuple[int, Any, str, dict[str, str]]:
         url = urllib.parse.urlsplit(target)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
-        qs = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        # keep_blank_values: "?n=" is a malformed value (400), not an absent
+        # parameter silently defaulted (A1378-M-006/M-008).
+        qs = {k: v[-1] for k, v in urllib.parse.parse_qs(
+            url.query, keep_blank_values=True).items()}
         csrf = self._csrf_rejection(method, headers, version)
         if csrf is not None:
             self._audit(csrf, 403, method, target, peer=peer)
             return 403, {"error": "forbidden"}, "application/json", {}
         if parts == ["health"]:
+            if method != "GET":
+                return (405, {"error": "method not allowed"}, "application/json",
+                        {"Allow": "GET"})
             return 200, {"status": "ok"}, "application/json", {}
         principal, auth_reason = self._authenticate(headers)
         if principal is None:
@@ -1098,6 +1199,12 @@ class APIServer:
                         peer=peer)
             return 401, {"error": "unauthorized"}, "application/json", {}
         actor, tenant, scopes = principal.actor, principal.tenant, principal.scopes
+        allowed = _allowed_methods(parts)
+        if allowed is not None and method not in allowed:
+            self._audit("method_not_allowed", 405, method, target,
+                        tenant=tenant, actor=actor, peer=peer)
+            return (405, {"error": "method not allowed"}, "application/json",
+                    {"Allow": ", ".join(allowed)})
 
         def _reject_constant(_name: str) -> Any:
             raise ValueError("non-finite JSON constant")
@@ -1128,7 +1235,7 @@ class APIServer:
             self._audit("invalid_json", 400, method, target, tenant=tenant,
                         actor=actor, peer=peer)
             return 400, {"error": "invalid JSON"}, "application/json", {}
-        for field in ("timeout", "deadline", "ttl"):
+        for field in ("timeout", "deadline", "ttl", "wait_timeout"):
             value = data.get(field)
             if value is not None and (isinstance(value, bool)
                                       or not isinstance(value, (int, float))
@@ -1162,21 +1269,31 @@ class APIServer:
             if parts == ["metrics"]:
                 return 200, o.metrics.prometheus(), "text/plain; version=0.0.4", {}
             if parts == ["stats"]:
-                st = o.stats()
-                st["workflows"] = sum(1 for r in o.runs() if r.tenant == tenant)
-                st["pending_approvals"] = sum(
-                    1 for a in o.policy.approvals("PENDING") if a.tenant == tenant)
-                st["capabilities"] = o.registry.count_visible(tenant)  # O(1), H-003
-                return 200, st, "application/json", {}
+                tenant_counts = {
+                    "capabilities": o.registry.count_visible(tenant),  # O(1), H-003
+                    "workflows": sum(1 for r in o.runs() if r.tenant == tenant),
+                    "pending_approvals": sum(
+                        1 for a in o.policy.approvals("PENDING")
+                        if a.tenant == tenant),
+                }
+                if self._token_mode:
+                    # A1378-M-001: pool/inflight/queued/events/
+                    # idempotency_entries/by_state are global aggregates
+                    # no tenant may read about the others; omitted, not
+                    # zeroed, so absence cannot be mistaken for a count.
+                    return 200, tenant_counts, "application/json", {}
+                # Anonymous operator principal only (loopback, or the
+                # explicit allow_anonymous escape): global figures as-is.
+                return 200, o.stats(), "application/json", {}
             if parts and parts[0] == "capabilities":
                 if len(parts) == 1 and method == "GET":
-                    try:
-                        offset = int(qs.get("offset", 0))
-                        limit = min(int(qs.get("limit", 50)), 1000)
-                    except ValueError:
+                    offset = _query_int(qs.get("offset", "0"))
+                    limit = _query_int(qs.get("limit", "50"))
+                    if offset is None or limit is None:
                         return 400, {"error": "offset/limit must be integers"}, "application/json", {}
-                    if offset < 0 or limit < 0 or offset > 10_000:
-                        return 400, {"error": "offset must be 0..10000, limit >= 0"}, "application/json", {}
+                    limit = min(limit, 1000)
+                    if limit < 1 or offset > 10_000:
+                        return 400, {"error": "offset must be 0..10000, limit >= 1"}, "application/json", {}
                     # Bounded scan (H-003): never materialize the whole registry.
                     visible, total, truncated = o.registry.search_visible(
                         tenant, kind=qs.get("kind"), tag=qs.get("tag"), state=qs.get("state"),
@@ -1225,7 +1342,11 @@ class APIServer:
                 env = await o.invoke(data.get("capability"), data.get("operation", "run"), data.get("input"),
                                      query=q, tenant=tenant, actor=actor,
                                      idempotency_key=body_key or header_key,
-                                     timeout=data.get("timeout"), actor_id=actor,
+                                     timeout=(min(data["timeout"],
+                                                  self.max_invoke_timeout)
+                                              if data.get("timeout") is not None
+                                              else None),
+                                     actor_id=actor,
                                      scopes=scopes,
                                      approval_id=data.get("approval_id"))
                 return 200, env.to_dict(), "application/json", {}
@@ -1236,12 +1357,26 @@ class APIServer:
                                     actor=actor, peer=peer)
                         return 403, {"error": "tenant is bound to the API token; "
                                               "cross-tenant access denied"}, "application/json", {}
+                    if "wait" in data and not isinstance(data["wait"], bool):
+                        return 400, {"error": "wait must be a bool"}, "application/json", {}
                     run = await o.submit(data["plan"], inputs=data.get("inputs"), tenant=tenant,
                                          actor=actor, deadline=data.get("deadline"), workflow_id=data.get("id"),
                                          scopes=scopes)
-                    if data.get("wait"):
-                        await run.done.wait()
-                    return 202, run.to_dict(include_plan=False), "application/json", {}
+                    if not data.get("wait"):
+                        return 202, run.to_dict(include_plan=False), "application/json", {}
+                    # Bounded wait (A1378-M-004): on expiry answer 202
+                    # with the current status, never an error and never
+                    # an unbounded hold; the run itself is untouched.
+                    wait_s = min(data.get("wait_timeout") or self.workflow_wait_timeout,
+                                 self.workflow_wait_timeout)
+                    try:
+                        await asyncio.wait_for(run.done.wait(), wait_s)
+                        timed_out = False
+                    except TimeoutError:
+                        timed_out = True
+                    payload = run.to_dict(include_plan=False)
+                    payload["wait_timed_out"] = timed_out
+                    return 202, payload, "application/json", {}
                 if len(parts) == 1:
                     own = [r for r in o.runs() if r.tenant == tenant]
                     return 200, {"items": [{"id": r.id, "status": r.status.value, "goal": r.plan.goal}
@@ -1262,10 +1397,7 @@ class APIServer:
                     return 200, run.to_dict(include_plan=qs.get("plan") == "1"), "application/json", {}
                 if parts[2] == "cancel" and method == "POST":
                     return 200, {"canceled": await o.cancel(parts[1], actor)}, "application/json", {}
-            if parts == ["approvals"]:
-                if method != "GET":  # POST here creates nothing; decide via /approvals/{id}
-                    return 405, {"error": "method not allowed: GET /approvals lists pending, "
-                                          "POST /approvals/{id} decides"}, "application/json", {}
+            if parts == ["approvals"]:  # GET only; decide via POST /approvals/{id}
                 return 200, {"items": [a.to_dict() for a in o.policy.approvals("PENDING")
                                        if a.tenant == tenant]}, "application/json", {}
             if len(parts) == 2 and parts[0] == "approvals" and method == "POST":
@@ -1281,7 +1413,10 @@ class APIServer:
                           scopes=scopes)
                 return 200, o.policy.get_approval(parts[1]).to_dict(), "application/json", {}
             if parts == ["events"]:
-                n = min(int(qs.get("n", 100)), 5000)
+                n = _query_int(qs.get("n", "100"))
+                if n is None or n < 1:
+                    return 400, {"error": "n must be a positive integer"}, "application/json", {}
+                n = min(n, 5000)
                 evs = []
                 for e in o.events.iter_reverse():
                     if e.tenant != tenant:
